@@ -74,25 +74,10 @@ class FreightRatesDeleteView(SuccessMessageMixin, DeleteView):
     success_url = reverse_lazy('rates:freightrate_list')
     success_message = 'Ставка удалена.'
 
-class LocalCostsCreateView(SuccessMessageMixin, CreateView):
-    model = LocalCosts
-    template_name = 'rates/localcosts_list.html'
-    success_url = reverse_lazy('rates:localcosts_list')
-
 class DropOffCreateView(SuccessMessageMixin, CreateView):
     model = DropOff
     template_name = 'rates/dropoff_list.html'
     success_url = reverse_lazy('rates:dropoff_list')
-
-class RailTariffImport(SuccessMessageMixin, CreateView):
-    model = RailTariffImport
-    template_name = 'rates/railimport_list.html'
-    success_url = reverse_lazy('rates:railimport_list')
-
-class RailTariffIExport(SuccessMessageMixin, CreateView):
-    model = RailTariffExport
-    template_name = 'rates/railexport_list.html'
-    success_url = reverse_lazy('rates:railexport_list')
 
 class Login (SuccessMessageMixin, CreateView):
     model = User
@@ -103,3 +88,173 @@ class Logout (SuccessMessageMixin, DeleteView):
     model = User
     template_name = 'rates/logout.html'
     success_url = reverse_lazy('rates:login')
+
+
+from django.db.models import Prefetch
+from django.utils.dateparse import parse_date
+from .models import ShippingLines, Ports, Operator, Cities, LocalCostLineCharge
+from .forms import LocalCostsForm, RailTariffImportForm, RailTariffExportForm
+
+
+class FilteredTariffListView(ListView):
+    context_object_name = 'rates'
+    paginate_by = 25
+    related_fields = ()
+    search_fields = ()
+    filter_fields = ()
+
+    def get_queryset(self):
+        queryset = super().get_queryset().select_related(*self.related_fields)
+        q = self.request.GET.get('q', '').strip()
+        if q:
+            search = Q()
+            for field in self.search_fields:
+                search |= Q(**{field + '__icontains': q})
+            queryset = queryset.filter(search)
+        for field in self.filter_fields:
+            value = self.request.GET.get(field, '')
+            if value.isascii() and value.isdecimal() and len(value) <= 19 and int(value) <= 9223372036854775807:
+                queryset = queryset.filter(**{field + '_id': value})
+        for param, lookup in (('date_from', 'valid_from__gte'), ('date_to', 'valid_to__lte')):
+            try:
+                value = parse_date(self.request.GET.get(param, ''))
+            except ValueError:
+                value = None
+            if value:
+                queryset = queryset.filter(**{lookup: value})
+        return queryset.order_by('-valid_from', '-pk')
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['filter_params'] = self.request.GET
+        params = self.request.GET.copy()
+        params.pop('page', None)
+        context['pagination_query'] = params.urlencode()
+        context['ports'] = Ports.objects.order_by('sea_ports', 'country')
+        return context
+
+
+class LocalCostsListView(FilteredTariffListView):
+    model = LocalCosts
+    template_name = 'rates/localcosts_list.html'
+    related_fields = ('line', 'agent', 'port', 'terminal', 'container_size', 'container_type', 'currency_thc', 'currency_thc_3d_cat')
+    search_fields = ('line__lines', 'agent__agents', 'port__sea_ports', 'terminal__terminal')
+    filter_fields = ('line', 'port')
+
+    def get_queryset(self):
+        return super().get_queryset().prefetch_related(
+            Prefetch('line_charges', queryset=LocalCostLineCharge.objects.select_related('currency'))
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['lines'] = ShippingLines.objects.order_by('lines')
+        return context
+
+
+class RailTariffListView(FilteredTariffListView):
+    related_fields = ('operator', 'port', 'city', 'station', 'container_size', 'container_type', 'rate_currency', 'security_currency')
+    search_fields = ('operator__name', 'port__sea_ports', 'city__name', 'station__station')
+    filter_fields = ('operator', 'port', 'city')
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['operators'] = Operator.objects.all()
+        context['cities'] = Cities.objects.all()
+        return context
+
+
+class RailTariffImportListView(RailTariffListView):
+    model = RailTariffImport
+    template_name = 'rates/railimport_list.html'
+
+
+class RailTariffExportListView(RailTariffListView):
+    model = RailTariffExport
+    template_name = 'rates/railexport_list.html'
+
+
+class TariffFormViewMixin(SuccessMessageMixin):
+    template_name = 'rates/tariff_form.html'
+    success_message = 'Запись сохранена.'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['list_url'] = self.list_url
+        context['page_title'] = self.page_title
+        return context
+
+
+class TariffDeleteViewMixin:
+    template_name = 'rates/tariff_confirm_delete.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['list_url'] = self.list_url
+        return context
+
+
+class LocalCostsCreateView(TariffFormViewMixin, CreateView):
+    model = LocalCosts
+    form_class = LocalCostsForm
+    list_url = 'rates:localcosts_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Локальные сборы'
+
+
+class LocalCostsUpdateView(TariffFormViewMixin, UpdateView):
+    model = LocalCosts
+    form_class = LocalCostsForm
+    list_url = 'rates:localcosts_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Локальные сборы' 
+
+
+class LocalCostsDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = LocalCosts
+    list_url = 'rates:localcosts_list'
+    success_url = reverse_lazy(list_url)
+
+
+class RailImportCreateView(TariffFormViewMixin, CreateView):
+    model = RailTariffImport
+    form_class = RailTariffImportForm
+    list_url = 'rates:railimport_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Ж/Д тариф (импорт)'
+
+
+class RailImportUpdateView(TariffFormViewMixin, UpdateView):
+    model = RailTariffImport
+    form_class = RailTariffImportForm
+    list_url = 'rates:railimport_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Ж/Д тариф (импорт)'
+
+
+class RailImportDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = RailTariffImport
+    list_url = 'rates:railimport_list'
+    success_url = reverse_lazy(list_url)
+
+
+class RailExportCreateView(TariffFormViewMixin, CreateView):
+    model = RailTariffExport
+    form_class = RailTariffExportForm
+    list_url = 'rates:railexport_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Ж/Д тариф (экспорт)'
+
+
+class RailExportUpdateView(TariffFormViewMixin, UpdateView):
+    model = RailTariffExport
+    form_class = RailTariffExportForm
+    list_url = 'rates:railexport_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Ж/Д тариф (экспорт)'
+
+
+class RailExportDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = RailTariffExport
+    list_url = 'rates:railexport_list'
+    success_url = reverse_lazy(list_url)

@@ -27,3 +27,57 @@ class FreightRatesForm(forms.ModelForm):
         if cleaned_data.get('drop_off_included') and not cleaned_data.get('city'):
             raise ValidationError('Если drop-off включён, нужно указать город.')
         return cleaned_data
+
+class TariffForm(forms.ModelForm):
+    """Общие элементы и проверка периода для форм тарифов."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for field in self.fields.values():
+            field.widget.attrs.setdefault(
+                'class', 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'
+            )
+        for name in ('valid_from', 'valid_to'):
+            self.fields[name].widget = forms.DateInput(attrs={'type': 'date', 'class': 'form-control'})
+
+    def clean(self):
+        data = super().clean()
+        if data.get('valid_from') and data.get('valid_to') and data['valid_from'] > data['valid_to']:
+            self.add_error(None, 'Дата начала не может быть позже даты окончания.')
+        return data
+
+
+from .models import LocalCosts, RailTariffImport, RailTariffExport
+
+
+class LocalCostsForm(TariffForm):
+    class Meta:
+        model = LocalCosts
+        fields = '__all__'
+
+    def clean(self):
+        data = super().clean()
+        if data.get('terminal') and data.get('port') and data['terminal'].port_id != data['port'].pk:
+            self.add_error('terminal', 'Терминал не относится к выбранному порту.')
+        if data.get('agent') and data.get('line') and data['agent'].line_id != data['line'].pk:
+            self.add_error('agent', 'Агент не относится к выбранной линии.')
+        return data
+
+
+class RailTariffForm(TariffForm):
+    def clean(self):
+        data = super().clean()
+        if data.get('station') and data.get('city') and data['station'].city_id != data['city'].pk:
+            self.add_error('station', 'Станция не относится к выбранному городу.')
+        return data
+
+
+class RailTariffImportForm(RailTariffForm):
+    class Meta:
+        model = RailTariffImport
+        fields = '__all__'
+
+
+class RailTariffExportForm(RailTariffForm):
+    class Meta:
+        model = RailTariffExport
+        fields = '__all__'
