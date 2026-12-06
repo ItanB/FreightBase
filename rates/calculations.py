@@ -1,0 +1,132 @@
+"""Расчёт фрахта. Никогда не складываем суммы разных валют без курса."""
+from collections import defaultdict
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.db.models import Q
+
+from .models import DropOff, ExchangeRate, LocalCosts
+
+
+ZERO = Decimal('0')
+CENT = Decimal('0.01')
+
+
+def calculate_freight(freight):
+    """Возвращает компоненты и предупреждения; итог с предупреждениями частичный.
+
+    Курсы: прямой или обратный курс пары на дату начала ставки, либо последний
+    предшествующий; промежуточная валюта для кросс-курса не используется.
+    """
+    result = {'items': [], 'warnings': [], 'total': ZERO, 'partial': False, 'conversion_percent': ZERO}
+    warnings = result['warnings']
+    items = result['items']
+    date = freight.valid_from
+    currency = freight.currency
+    rates_cache = {}
+
+    def warn(message):
+        if message not in warnings:
+            warnings.append(message)
+
+    def convert(amount, source, description):
+        if source is None:
+            warn(f'{description}: валюта не указана; сумма не включена.')
+            return None
+        if source.pk == currency.pk:
+            return amount
+        key = (source.pk, currency.pk)
+        if key not in rates_cache:
+            candidates = ExchangeRate.objects.filter(
+                Q(from_currency=source, to_currency=currency) |
+                Q(from_currency=currency, to_currency=source), effective_date__lte=date
+            ).order_by('-effective_date', '-pk')
+            choices = list(candidates)
+            if choices:
+                newest = choices[0].effective_date
+                same_day = [r for r in choices if r.effective_date == newest]
+                selected = next((r for r in same_day if r.from_currency_id == source.pk), same_day[0])
+                rates_cache[key] = selected.rate if selected.from_currency_id == source.pk else Decimal('1') / selected.rate
+            else:
+                rates_cache[key] = None
+        factor = rates_cache[key]
+        if factor is None:
+            warn(f'{description}: нет курса {source.currency}/{currency.currency} на {date:%d.%m.%Y} или ранее; сумма не включена.')
+            return None
+        return amount * factor
+
+    def add(name, amount, source_note='', kind='other'):
+        items.append({'name': name, 'amount': amount, 'source': source_note, 'kind': kind})
+
+    add('Фрахт', freight.freight_rate, currency.currency)
+    qs = LocalCosts.objects.filter(
+        line_id=freight.shipping_line_id, port_id=freight.pol_id,
+        container_size_id=freight.container_size_id, container_type_id=freight.container_type_id,
+        valid_from__lte=date, valid_to__gte=date,
+    ).select_related('currency_thc', 'agent', 'terminal').prefetch_related('line_charges__currency').order_by('pk')
+    if freight.agent_id:
+        qs = qs.filter(agent_id=freight.agent_id)
+    if freight.terminal_id:
+        qs = qs.filter(terminal_id=freight.terminal_id)
+    locals_ = list(qs)
+
+    # Существующая процентная надбавка: при неоднозначности не применяем.
+    percentages = {local.conversion for local in locals_}
+    if len(percentages) == 1:
+        percentage = percentages.pop()
+        result['conversion_percent'] = percentage
+        if percentage:
+            add(f'Конвертация ({percentage}%)', freight.freight_rate * percentage / Decimal('100'), 'локальные сборы')
+    elif len(percentages) > 1:
+        warn('У подходящих локальных сборов разные проценты конвертации; процент не включён. Уточните агента и терминал или значения конвертации.')
+
+    pol = freight.freight_terms_in_pol.code.strip().upper()
+    pod = freight.freight_terms_in_pod.code.strip().upper()
+    fifo = pol == 'FI' and pod == 'FO'
+    if pol not in ('FI', 'LI') or pod not in ('FO', 'LO'):
+        warn('Условия фрахта не распознаны; THC и дополнительные сборы не включены.')
+    if fifo:
+        if not locals_:
+            warn('Не найдены подходящие локальные сборы для FIFO; THC и дополнительные сборы не включены.')
+        thc_candidates = []
+        charges_by_name = defaultdict(list)
+        for local in locals_:
+            origin = f'локальные сборы #{local.pk}, {local.agent.agents}, {local.terminal.terminal}'
+            thc = convert(local.thc, local.currency_thc, f'THC (локальные сборы #{local.pk})')
+            if thc is not None:
+                thc_candidates.append((thc, origin))
+            # Несколько сборов одного названия внутри одной записи суммируются до сравнения.
+            grouped = defaultdict(list)
+            for charge in local.line_charges.all():
+                key = ' '.join(charge.charge_name.split()).casefold()
+                grouped[key].append(charge)
+            for key, group in grouped.items():
+                amounts = [convert(c.charge_amount, c.currency,
+                                   f'{c.charge_name} (сбор #{c.pk})') for c in group]
+                if all(amount is not None for amount in amounts):
+                    charges_by_name[key].append((sum(amounts, ZERO), group[0].charge_name, origin))
+        if thc_candidates:
+            amount, origin = max(thc_candidates, key=lambda item: item[0])
+            add('THC', amount, origin, kind='thc')
+        for key in sorted(charges_by_name):
+            amount, name, origin = max(charges_by_name[key], key=lambda item: item[0])
+            add(name, amount, origin, kind='line_charge')
+
+    if freight.city_id and not freight.drop_off_included:
+        dropoffs = list(DropOff.objects.filter(
+            line_id=freight.shipping_line_id, city_id=freight.city_id,
+            container_size_id=freight.container_size_id, container_type_id=freight.container_type_id,
+            valid_from__lte=date, valid_to__gte=date,
+        ).select_related('currency').order_by('pk')[:2])
+        if not dropoffs:
+            warn('Не найдена стоимость Drop-off; она не включена.')
+        elif len(dropoffs) > 1:
+            warn('Найдено несколько подходящих записей Drop-off; стоимость не включена до устранения неоднозначности.')
+        else:
+            drop = dropoffs[0]
+            amount = convert(drop.drop_off_cost, drop.currency, f'Drop-off #{drop.pk}')
+            if amount is not None:
+                add('Drop-off', amount, f'запись #{drop.pk}: {drop.drop_off_cost} {drop.currency.currency}', kind='drop_off')
+
+    result['total'] = sum((i['amount'] for i in items), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    result['partial'] = bool(warnings)
+    return result

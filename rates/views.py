@@ -16,7 +16,7 @@ class FreightRatesListView(ListView):
         queryset = super().get_queryset().select_related(
             'shipping_line', 'container_size', 'container_type', 'currency',
             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod',
-            'terminal', 'city'
+            'terminal', 'city', 'agent'
         )
         # Фильтрация по параметрам
         q = self.request.GET.get('q')
@@ -54,14 +54,38 @@ class FreightRatesListView(ListView):
         context['filter_params'] = self.request.GET.dict()
         return context
 
-class FreightRatesCreateView(SuccessMessageMixin, CreateView):
+class FreightCalculationFormMixin:
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        instance = kwargs.get('preview_instance') or self.object
+        if context['form'].is_bound and context['form'].errors and not kwargs.get('preview_instance'):
+            return context
+        if instance and instance.pk:
+            context['calculation'] = instance.calculation
+            context['calculation_currency'] = instance.currency
+        elif kwargs.get('preview_instance'):
+            context['calculation'] = instance.calculation
+            context['calculation_currency'] = instance.currency
+        return context
+
+    def post(self, request, *args, **kwargs):
+        if 'preview' not in request.POST:
+            return super().post(request, *args, **kwargs)
+        self.object = self.get_object() if isinstance(self, UpdateView) else None
+        form = self.get_form()
+        if form.is_valid():
+            return self.render_to_response(self.get_context_data(form=form, preview_instance=form.save(commit=False)))
+        return self.form_invalid(form)
+
+
+class FreightRatesCreateView(FreightCalculationFormMixin, SuccessMessageMixin, CreateView):
     model = FreightRates
     form_class = FreightRatesForm
     template_name = 'rates/freightrate_form.html'
     success_url = reverse_lazy('rates:freightrate_list')
     success_message = 'Ставка успешно создана.'
 
-class FreightRatesUpdateView(SuccessMessageMixin, UpdateView):
+class FreightRatesUpdateView(FreightCalculationFormMixin, SuccessMessageMixin, UpdateView):
     model = FreightRates
     form_class = FreightRatesForm
     template_name = 'rates/freightrate_form.html'
@@ -87,9 +111,9 @@ class Logout (SuccessMessageMixin, DeleteView):
 
 from django.db.models import Prefetch
 from django.utils.dateparse import parse_date
-from .models import ShippingLines, Ports, Operator, Cities, LocalCostLineCharge
+from .models import ShippingLines, Ports, Operator, Cities, LocalCostLineCharge, ExchangeRate
 from .forms import (LocalCostsForm, RailTariffImportForm, RailTariffExportForm,
-                    DropOffForm, LocalCostLineChargeForm)
+                    DropOffForm, LocalCostLineChargeForm, ExchangeRateForm)
 
 
 class FilteredTariffListView(ListView):
@@ -348,4 +372,41 @@ class LineChargeUpdateView(TariffFormViewMixin, UpdateView):
 class LineChargeDeleteView(TariffDeleteViewMixin, DeleteView):
     model = LocalCostLineCharge
     list_url = 'rates:linecharge_list'
+    success_url = reverse_lazy(list_url)
+
+
+class ExchangeRateListView(ListView):
+    model = ExchangeRate
+    template_name = 'rates/exchange_rate_list.html'
+    context_object_name = 'exchange_rates'
+    paginate_by = 25
+
+    def get_queryset(self):
+        return super().get_queryset().select_related('from_currency', 'to_currency')
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['pagination_query'] = ''
+        return context
+
+
+class ExchangeRateCreateView(TariffFormViewMixin, CreateView):
+    model = ExchangeRate
+    form_class = ExchangeRateForm
+    list_url = 'rates:exchange_rate_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Курс валюты'
+
+
+class ExchangeRateUpdateView(TariffFormViewMixin, UpdateView):
+    model = ExchangeRate
+    form_class = ExchangeRateForm
+    list_url = 'rates:exchange_rate_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Курс валюты'
+
+
+class ExchangeRateDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = ExchangeRate
+    list_url = 'rates:exchange_rate_list'
     success_url = reverse_lazy(list_url)

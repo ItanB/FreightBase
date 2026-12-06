@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block title %}Курсы валют{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3"><h1>Курсы валют</h1><a href="{% url 'rates:exchange_rate_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить курс</a></div>
+<p>Курс вводится за 1 единицу исходной валюты. Пример: 1 USD = 90 RUB. Для расчёта используется последний курс на дату начала фрахтовой ставки или ранее; обратный курс вычисляется автоматически. Кросс-курсы через третью валюту не рассчитываются.</p>
+<p class="text-muted">Изменение курса влияет на пересчитываемые ставки, для которых он применяется.</p>
+<div class="table-responsive"><table class="table table-striped table-hover"><thead class="table-dark"><tr><th>Дата</th><th>Из валюты</th><th>В валюту</th><th>Курс за 1 единицу</th><th>Действия</th></tr></thead><tbody>
+{% for rate in exchange_rates %}<tr><td>{{ rate.effective_date|date:'d.m.Y' }}</td><td>{{ rate.from_currency.currency }}</td><td>{{ rate.to_currency.currency }}</td><td>{{ rate.rate }}</td><td><a href="{% url 'rates:exchange_rate_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:exchange_rate_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
+{% empty %}<tr><td colspan="5" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+{% include 'rates/tariff_pagination.html' %}
+{% endblock %}

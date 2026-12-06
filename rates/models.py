@@ -4,6 +4,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from datetime import date
 from decimal import Decimal
 from django.core.exceptions import ValidationError
+from django.utils.functional import cached_property
 
 class ShippingLines(models.Model):
     """
@@ -346,7 +347,7 @@ class LocalCostLineCharge(models.Model):
 #         verbose_name_plural = "Ставки фрахта"
 #         unique_together = [
 #             ['valid_from', 'valid_to', 'shipping_line', 'container_size', 'container_type',
-#              'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city']
+#              'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal']
 #         ]
 #         indexes = [
 #             models.Index(fields=['shipping_line', 'pol', 'valid_from', 'valid_to']),
@@ -605,6 +606,11 @@ class FreightRates(models.Model):
         related_name='freight_rates'
     )
 
+    agent = models.ForeignKey(
+        'Agents', on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Агент линии', related_name='freight_rates'
+    )
+
     # -------- Поля для drop-off --------
     city = models.ForeignKey(
         'Cities',
@@ -637,7 +643,7 @@ class FreightRates(models.Model):
         verbose_name_plural = "Ставки фрахта"
         unique_together = [
             ['valid_from', 'valid_to', 'shipping_line', 'container_size', 'container_type',
-             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city']
+             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal']
         ]
         indexes = [
             models.Index(fields=['shipping_line', 'pol', 'valid_from', 'valid_to']),
@@ -653,54 +659,49 @@ class FreightRates(models.Model):
             base += f" [СПЕЦ: {self.special_rate_note[:20]}{'...' if len(self.special_rate_note) > 20 else ''}]"
         return base
 
-    # -------- Вспомогательный метод для получения локальных сборов --------
     def _get_local_costs(self):
-        """
-        Находит подходящую запись LocalCosts по:
-        - линии (shipping_line)
-        - порту (используется POL, т.к. локальные сборы обычно привязаны к порту погрузки)
-        - размеру и типу контейнера
-        - дате (покрывает valid_from текущей ставки)
-        - терминалу (если не задан явно, берётся первый доступный терминал для порта)
-        """
-        # Определяем терминал
-        terminal_qs = self.terminal
-        if terminal_qs is None:
-            terminals = Terminals.objects.filter(port=self.pol)
-            if not terminals.exists():
-                return None
-            terminal_obj = terminals.first()
-        else:
-            terminal_obj = self.terminal
+        """Совместимость: первая подходящая запись; расчёт использует все записи."""
+        qs = LocalCosts.objects.filter(
+            line_id=self.shipping_line_id, port_id=self.pol_id,
+            container_size_id=self.container_size_id, container_type_id=self.container_type_id,
+            valid_from__lte=self.valid_from, valid_to__gte=self.valid_from,
+        ).order_by('pk')
+        if self.agent_id:
+            qs = qs.filter(agent_id=self.agent_id)
+        if self.terminal_id:
+            qs = qs.filter(terminal_id=self.terminal_id)
+        return qs.first()
 
-        # Поиск записи LocalCosts
-        try:
-            local = LocalCosts.objects.get(
-                line=self.shipping_line,
-                port=self.pol,
-                terminal=terminal_obj,
-                container_size=self.container_size,
-                container_type=self.container_type,
-                valid_from__lte=self.valid_from,
-                valid_to__gte=self.valid_from
-            )
-            return local
-        except LocalCosts.DoesNotExist:
-            return None
+    def _calculation_sum(self, kind):
+        return sum((item['amount'] for item in self.calculation['items'] if item['kind'] == kind), Decimal('0'))
 
-    # -------- Свойства для доступа к данным локальных сборов --------
     @property
     def thc(self):
-        local = self._get_local_costs()
-        return local.thc if local else Decimal('0.00')
+        return self._calculation_sum('thc')
 
     @property
     def thc_currency(self):
-        local = self._get_local_costs()
-        return local.currency_thc if local else None
+        return self.currency if any(i['kind'] == 'thc' for i in self.calculation['items']) else None
+
+    @property
+    def line_fee(self):
+        return self._calculation_sum('line_charge')
+
+    @property
+    def line_fee_currency(self):
+        return self.currency if any(i['kind'] == 'line_charge' for i in self.calculation['items']) else None
+
+    @property
+    def conversion(self):
+        return self.calculation['conversion_percent']
+
+    @property
+    def drop_off_cost(self):
+        return self._calculation_sum('drop_off')
 
     @property
     def thc_3d_cat(self):
+        # THC третьей категории остаётся справочным полем и не включается в итог.
         local = self._get_local_costs()
         return local.thc_3d_cat if local else Decimal('0.00')
 
@@ -709,86 +710,15 @@ class FreightRates(models.Model):
         local = self._get_local_costs()
         return local.currency_thc_3d_cat if local else None
 
-    @property
-    def line_fee(self):
-        """Сумма всех дополнительных сборов линии (LocalCostLineCharge)."""
-        local = self._get_local_costs()
-        if local:
-            total = local.line_charges.aggregate(total=models.Sum('charge_amount'))['total'] or Decimal('0.00')
-            return total
-        return Decimal('0.00')
+    @cached_property
+    def calculation(self):
+        from .calculations import calculate_freight
+        return calculate_freight(self)
 
-    @property
-    def line_fee_currency(self):
-        """Валюта первого дополнительного сбора (упрощённо)."""
-        local = self._get_local_costs()
-        if local:
-            first = local.line_charges.first()
-            return first.currency if first else None
-        return None
-
-    @property
-    def conversion(self):
-        local = self._get_local_costs()
-        return local.conversion if local else Decimal('0.00')
-
-    # -------- Свойство для стоимости drop-off --------
-    @property
-    def drop_off_cost(self):
-        """
-        Возвращает стоимость доставки из таблицы DropOff (если город выбран).
-        Ищет запись по линии, городу, размеру/типу контейнера и периоду действия,
-        покрывающему valid_from текущей ставки.
-        """
-        if not self.city:
-            return Decimal('0.00')
-        try:
-            drop_off = DropOff.objects.get(
-                line=self.shipping_line,
-                city=self.city,
-                container_size=self.container_size,
-                container_type=self.container_type,
-                valid_from__lte=self.valid_from,
-                valid_to__gte=self.valid_from
-            )
-            return drop_off.drop_off_cost
-        except DropOff.DoesNotExist:
-            return Decimal('0.00')
-
-    # -------- Итоговая ставка (total_rate) --------
     @property
     def total_rate(self):
-        """
-        Вычисляет total_rate по правилам:
-        - Сначала рассчитывается subtotal на основе freight_rate, конвертации, THC и сборов линии,
-          в зависимости от условий FI/FO, FI/LO, LI/FO, LI/LO.
-        - Затем добавляется стоимость drop-off, если город выбран и drop_off_included == False.
-        """
-        base = self.freight_rate
-        conv = self.conversion  # в процентах
-        thc_val = self.thc
-        fee = self.line_fee
-        pol_term = self.freight_terms_in_pol.code if self.freight_terms_in_pol else ''
-        pod_term = self.freight_terms_in_pod.code if self.freight_terms_in_pod else ''
-
-        # Расчёт в зависимости от фрахтовых условий
-        if pol_term == 'FI' and pod_term == 'FO':
-            subtotal = base + base * conv / 100 + thc_val + fee
-        elif pol_term == 'FI' and pod_term == 'LO':
-            subtotal = base + base * conv / 100 + fee
-        elif pol_term == 'LI' and pod_term == 'FO':
-            subtotal = base + base * conv / 100 + thc_val + fee
-        elif pol_term == 'LI' and pod_term == 'LO':
-            subtotal = base + base * conv / 100 + fee
-        else:
-            # На случай неизвестных условий – применяем наиболее полную формулу (FI/FO)
-            subtotal = base + base * conv / 100 + thc_val + fee
-
-        # Добавление drop-off (если не включена в ставку)
-        if not self.drop_off_included and self.city:
-            subtotal += self.drop_off_cost
-
-        return subtotal
+        """Частичный итог, если в расчёте есть предупреждения; см. calculation."""
+        return self.calculation['total']
 
     # -------- Валидация --------
     def clean(self):
@@ -881,6 +811,10 @@ class DropOff(models.Model):
         limit_choices_to={'type__isnull': False}
     )
     drop_off_cost = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Стоимость drop-off")
+    currency = models.ForeignKey(
+        'Currencies', on_delete=models.PROTECT, null=True,
+        verbose_name='Валюта Drop-off', related_name='drop_off_rates'
+    )
     valid_from = models.DateField(verbose_name="Дата начала действия")
     valid_to = models.DateField(verbose_name="Дата окончания действия")
 
@@ -1098,3 +1032,28 @@ class RailTariffExport(models.Model):
     def __str__(self):
         return (f"{self.operator.name} | {self.city.name} → {self.port.sea_ports} "
                 f"| {self.container_size.size}/{self.container_type.type} | {self.valid_from} - {self.valid_to}")
+
+class ExchangeRate(models.Model):
+    """Сколько единиц валюты to_currency стоит одна единица from_currency."""
+    from_currency = models.ForeignKey('Currencies', on_delete=models.PROTECT,
+                                      related_name='exchange_rates_from', verbose_name='Из валюты')
+    to_currency = models.ForeignKey('Currencies', on_delete=models.PROTECT,
+                                    related_name='exchange_rates_to', verbose_name='В валюту')
+    effective_date = models.DateField(verbose_name='Дата начала действия курса')
+    rate = models.DecimalField(max_digits=20, decimal_places=8,
+                               validators=[MinValueValidator(Decimal('0.00000001'))],
+                               verbose_name='Курс за 1 единицу исходной валюты')
+
+    class Meta:
+        verbose_name = 'Курс валюты'
+        verbose_name_plural = 'Курсы валют'
+        ordering = ['-effective_date', 'from_currency__currency', 'to_currency__currency']
+        unique_together = [('from_currency', 'to_currency', 'effective_date')]
+
+    def clean(self):
+        super().clean()
+        if self.from_currency_id and self.from_currency_id == self.to_currency_id:
+            raise ValidationError('Исходная и целевая валюты должны различаться.')
+
+    def __str__(self):
+        return f"1 {self.from_currency} = {self.rate} {self.to_currency} ({self.effective_date})"

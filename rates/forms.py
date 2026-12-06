@@ -6,7 +6,7 @@ class FreightRatesForm(forms.ModelForm):
     class Meta:
         model = FreightRates
         fields = [
-            'valid_from', 'valid_to', 'shipping_line', 'container_size', 'container_type',
+            'valid_from', 'valid_to', 'shipping_line', 'agent', 'container_size', 'container_type',
             'freight_rate', 'currency', 'pol', 'pod', 'freight_terms_in_pol',
             'freight_terms_in_pod', 'terminal', 'city', 'drop_off_included',
             'special_rate_note', 'comments'
@@ -18,12 +18,25 @@ class FreightRatesForm(forms.ModelForm):
             'comments': forms.Textarea(attrs={'rows': 3}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for field in self.fields.values():
+            css = ('form-check-input' if isinstance(field.widget, forms.CheckboxInput)
+                   else 'form-select' if isinstance(field.widget, forms.Select) else 'form-control')
+            field.widget.attrs.setdefault('class', css)
+        self.fields['agent'].help_text = 'Необязательно. Если не указан, учитываются все подходящие агенты.'
+        self.fields['terminal'].help_text = 'Необязательно. Если не указан, учитываются все подходящие терминалы POL.'
+
     def clean(self):
         cleaned_data = super().clean()
         valid_from = cleaned_data.get('valid_from')
         valid_to = cleaned_data.get('valid_to')
         if valid_from and valid_to and valid_from > valid_to:
             raise ValidationError('Дата начала не может быть позже даты окончания.')
+        if cleaned_data.get('agent') and cleaned_data.get('shipping_line') and cleaned_data['agent'].line_id != cleaned_data['shipping_line'].pk:
+            self.add_error('agent', 'Агент не относится к выбранной линии.')
+        if cleaned_data.get('terminal') and cleaned_data.get('pol') and cleaned_data['terminal'].port_id != cleaned_data['pol'].pk:
+            self.add_error('terminal', 'Терминал не относится к порту POL.')
         if cleaned_data.get('drop_off_included') and not cleaned_data.get('city'):
             raise ValidationError('Если drop-off включён, нужно указать город.')
         return cleaned_data
@@ -46,7 +59,7 @@ class TariffForm(forms.ModelForm):
         return data
 
 
-from .models import LocalCosts, LocalCostLineCharge, DropOff, RailTariffImport, RailTariffExport
+from .models import LocalCosts, LocalCostLineCharge, DropOff, RailTariffImport, RailTariffExport, ExchangeRate
 
 
 class LocalCostsForm(TariffForm):
@@ -114,3 +127,13 @@ class LocalCostLineChargeForm(forms.ModelForm):
             'charge_amount': forms.NumberInput(attrs={'class': 'form-control'}),
             'currency': forms.Select(attrs={'class': 'form-select'}),
         }
+
+
+class ExchangeRateForm(forms.ModelForm):
+    class Meta:
+        model = ExchangeRate
+        fields = ['from_currency', 'to_currency', 'effective_date', 'rate']
+        widgets = {'from_currency': forms.Select(attrs={'class': 'form-select'}),
+                   'to_currency': forms.Select(attrs={'class': 'form-select'}),
+                   'effective_date': forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+                   'rate': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.00000001'})}

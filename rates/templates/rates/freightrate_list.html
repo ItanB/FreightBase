@@ -85,7 +85,7 @@
                 <td>{% if rate.city %}{{ rate.city.name }}{% else %}-{% endif %}</td>
                 <td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td>
                 <td>{{ rate.freight_rate }} {{ rate.currency.currency }}</td>
-                <td><strong>{{ rate.total_rate|floatformat:2 }}</strong> {{ rate.currency.currency }}</td>
+                <td><strong>{{ rate.total_rate|floatformat:2 }}</strong> {{ rate.currency.currency }}{% if rate.calculation.partial %}<br><span class="text-danger" title="{% for warning in rate.calculation.warnings %}{{ warning }} {% endfor %}">Частичный итог</span>{% endif %}</td>
                 <td>{% if rate.special_rate_note %}<i class="fas fa-star text-warning"></i>{% endif %}</td>
                 <td>
                     <a href="{% url 'rates:freightrate_update' rate.pk %}" class="btn btn-sm btn-outline-primary"><i class="fas fa-edit"></i></a>

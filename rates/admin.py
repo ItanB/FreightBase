@@ -19,3 +19,5 @@ admin.site.register(DropOff)
 admin.site.register(Operator)
 admin.site.register(RailTariffImport)
 admin.site.register(RailTariffExport)
+from .models import ExchangeRate
+admin.site.register(ExchangeRate)

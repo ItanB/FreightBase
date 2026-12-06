@@ -114,7 +114,7 @@ class TariffPagesTests(TestCase):
         create = reverse('rates:dropoff_create')
         data = {'line': self.line.pk, 'city': self.city.pk,
                 'container_size': self.container.pk, 'container_type': self.container.pk,
-                'drop_off_cost': '450.50', 'valid_from': '2026-02-01', 'valid_to': '2026-10-31'}
+                'drop_off_cost': '450.50', 'currency': self.usd.pk, 'valid_from': '2026-02-01', 'valid_to': '2026-10-31'}
         self.assertEqual(self.client.get(create).status_code, 200)
         bad = dict(data, valid_from='2026-11-01')
         response = self.client.post(create, bad)
@@ -200,3 +200,204 @@ class TariffPagesTests(TestCase):
             response = self.client.get(reverse('rates:' + kind + '_list'),
                                        {'line': '99999999999999999999', 'date_from': '2026-99-99'})
             self.assertEqual(response.status_code, 200)
+
+
+class FreightCalculationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from .models import ExchangeRate, FreightRates, FreightTerm
+        cls.usd = Currencies.objects.create(currency='USD')
+        cls.rub = Currencies.objects.create(currency='RUB')
+        cls.line = ShippingLines.objects.create(lines='Линия')
+        cls.agent1 = Agents.objects.create(line=cls.line, agents='Первый агент')
+        cls.agent2 = Agents.objects.create(line=cls.line, agents='Второй агент')
+        cls.port = Ports.objects.create(country='Россия', sea_ports='POL')
+        cls.pod = Ports.objects.create(country='Россия', sea_ports='POD')
+        cls.terminal1 = Terminals.objects.create(port=cls.port, terminal='Первый терминал')
+        cls.terminal2 = Terminals.objects.create(port=cls.port, terminal='Второй терминал')
+        cls.container = ContainerSizesTypes.objects.create(size='40', type='HC')
+        cls.city = Cities.objects.create(name='Город')
+        cls.terms = {code: FreightTerm.objects.create(code=code) for code in ('FI', 'FO', 'LI', 'LO')}
+        local_data = dict(line=cls.line, port=cls.port, container_size=cls.container,
+                          container_type=cls.container, valid_from=date(2026, 1, 1),
+                          valid_to=date(2026, 12, 31), conversion=5,
+                          thc_3d_cat=0, currency_thc_3d_cat=cls.usd)
+        cls.local1 = LocalCosts.objects.create(agent=cls.agent1, terminal=cls.terminal1,
+                                                thc=200, currency_thc=cls.usd, **local_data)
+        cls.local2 = LocalCosts.objects.create(agent=cls.agent2, terminal=cls.terminal2,
+                                                thc=9000, currency_thc=cls.rub, **local_data)
+        for local, name, amount, currency in (
+            (cls.local1, 'Документы', 20, cls.usd),
+            (cls.local2, 'документы', 50, cls.usd),
+            (cls.local1, 'Подача', 1800, cls.rub),
+            (cls.local2, 'Подача', 900, cls.rub),
+        ):
+            LocalCostLineCharge.objects.create(local_cost=local, charge_name=name,
+                                                charge_amount=amount, currency=currency)
+        cls.exchange = ExchangeRate.objects.create(from_currency=cls.usd, to_currency=cls.rub,
+                                                   effective_date=date(2025, 12, 1), rate=90)
+        cls.drop = DropOff.objects.create(line=cls.line, city=cls.city, container_size=cls.container,
+                                          container_type=cls.container, drop_off_cost=450,
+                                          currency=cls.rub, valid_from=date(2026, 1, 1),
+                                          valid_to=date(2026, 12, 31))
+        cls.freight = FreightRates.objects.create(
+            shipping_line=cls.line, container_size=cls.container, container_type=cls.container,
+            valid_from=date(2026, 3, 1), valid_to=date(2026, 6, 30), freight_rate=1000,
+            currency=cls.usd, pol=cls.port, pod=cls.pod, city=cls.city,
+            freight_terms_in_pol=cls.terms['FI'], freight_terms_in_pod=cls.terms['FO'])
+
+    def fresh(self):
+        from .models import FreightRates
+        return FreightRates.objects.get(pk=self.freight.pk)
+
+    def test_fifo_maxima_each_and_currency_conversion(self):
+        calc = self.fresh().calculation
+        self.assertFalse(calc['partial'], calc['warnings'])
+        self.assertEqual(calc['total'], Decimal('1325.00'))
+        parts = {item['name'].lower(): item['amount'] for item in calc['items']}
+        self.assertEqual(parts['thc'], Decimal('200'))
+        self.assertEqual(parts['документы'], Decimal('50'))
+        self.assertEqual(parts['подача'], Decimal('20'))
+        self.assertEqual(parts['drop-off'], Decimal('5'))
+        self.assertIn('Первый агент', next(x['source'] for x in calc['items'] if x['name'] == 'THC'))
+
+    def test_other_terms_exclude_thc_and_all_charges(self):
+        for pol, pod in [('FI', 'LO'), ('LI', 'FO'), ('LI', 'LO')]:
+            with self.subTest(pol=pol, pod=pod):
+                obj = self.fresh()
+                obj.freight_terms_in_pol = self.terms[pol]
+                obj.freight_terms_in_pod = self.terms[pod]
+                calc = obj.calculation
+                self.assertEqual(calc['total'], Decimal('1055.00'))
+                self.assertFalse(calc['partial'])
+                self.assertEqual({x['name'] for x in calc['items']}, {'Фрахт', 'Конвертация (5.00%)', 'Drop-off'})
+
+    def test_agent_terminal_narrow_the_matching_records(self):
+        obj = self.fresh()
+        obj.agent = self.agent2
+        obj.terminal = self.terminal2
+        self.assertEqual(obj.calculation['total'], Decimal('1215.00'))
+        self.assertFalse(obj.calculation['partial'])
+
+    def test_missing_currency_rate_and_ambiguous_percentage_warn_partial(self):
+        self.drop.currency = None
+        self.drop.save()
+        self.exchange.delete()
+        self.local2.conversion = Decimal('10')
+        self.local2.save()
+        calc = self.fresh().calculation
+        self.assertTrue(calc['partial'])
+        self.assertEqual(calc['total'], Decimal('1250.00'))
+        text = ' '.join(calc['warnings'])
+        self.assertIn('разные проценты', text)
+        self.assertIn('валюта не указана', text)
+        self.assertIn('нет курса', text)
+        response = self.client.get(reverse('rates:freightrate_list'))
+        self.assertContains(response, 'Частичный итог')
+
+    def test_latest_rate_before_freight_start_and_inverse(self):
+        from .models import ExchangeRate
+        ExchangeRate.objects.create(from_currency=self.usd, to_currency=self.rub,
+                                    effective_date=date(2026, 2, 1), rate=100)
+        ExchangeRate.objects.create(from_currency=self.usd, to_currency=self.rub,
+                                    effective_date=date(2026, 4, 1), rate=200)
+        calc = self.fresh().calculation
+        self.assertEqual(calc['total'], Decimal('1322.50'))  # RUB 1800 = 18, drop-off = 4.5
+        self.exchange.delete()
+        ExchangeRate.objects.filter(effective_date=date(2026, 2, 1)).delete()
+        ExchangeRate.objects.create(from_currency=self.rub, to_currency=self.usd,
+                                    effective_date=date(2026, 2, 1), rate=Decimal('0.01'))
+        self.assertEqual(self.fresh().calculation['total'], Decimal('1322.50'))
+
+    def test_multiple_dropoffs_are_not_silently_summed(self):
+        DropOff.objects.create(line=self.line, city=self.city, container_size=self.container,
+                               container_type=self.container, drop_off_cost=100, currency=self.usd,
+                               valid_from=date(2026, 2, 1), valid_to=date(2026, 8, 1))
+        calc = self.fresh().calculation
+        self.assertTrue(calc['partial'])
+        self.assertEqual(calc['total'], Decimal('1320.00'))
+        self.assertTrue(any('несколько подходящих записей Drop-off' in w for w in calc['warnings']))
+
+    def test_freight_form_preview_without_saving(self):
+        url = reverse('rates:freightrate_update', args=[self.freight.pk])
+        response = self.client.get(url)
+        self.assertContains(response, 'Первый агент')
+        self.assertContains(response, '1325.00')
+        data = {
+            'valid_from': '2026-03-01', 'valid_to': '2026-06-30', 'shipping_line': self.line.pk,
+            'agent': self.agent2.pk, 'terminal': self.terminal2.pk, 'container_size': self.container.pk,
+            'container_type': self.container.pk, 'freight_rate': '1000.00', 'currency': self.usd.pk,
+            'pol': self.port.pk, 'pod': self.pod.pk, 'freight_terms_in_pol': self.terms['FI'].pk,
+            'freight_terms_in_pod': self.terms['FO'].pk, 'city': self.city.pk, 'preview': '1',
+        }
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['calculation']['total'], Decimal('1215.00'))
+        self.assertIsNone(self.fresh().agent_id)
+        del data['preview']
+        self.assertRedirects(self.client.post(url, data), reverse('rates:freightrate_list'))
+        self.assertEqual(self.fresh().agent_id, self.agent2.pk)
+
+    def test_exchange_rate_form_and_dropoff_currency_required(self):
+        url = reverse('rates:exchange_rate_create')
+        bad = {'from_currency': self.usd.pk, 'to_currency': self.usd.pk,
+               'effective_date': '2026-01-01', 'rate': '0'}
+        response = self.client.post(url, bad)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context['form'].errors)
+        data = {'line': self.line.pk, 'city': self.city.pk, 'container_size': self.container.pk,
+                'container_type': self.container.pk, 'drop_off_cost': '1',
+                'valid_from': '2027-01-01', 'valid_to': '2027-12-31'}
+        response = self.client.post(reverse('rates:dropoff_create'), data)
+        self.assertIn('currency', response.context['form'].errors)
+
+    def test_same_named_charges_within_record_are_summed_before_maximum(self):
+        LocalCostLineCharge.objects.create(local_cost=self.local1, charge_name='  ДОКУМЕНТЫ  ',
+                                           charge_amount=45, currency=self.usd)
+        calc = self.fresh().calculation
+        self.assertEqual(calc['total'], Decimal('1340.00'))
+        self.assertEqual(next(x['amount'] for x in calc['items'] if x['name'].strip().lower() == 'документы'), Decimal('65'))
+
+    def test_no_local_record_and_included_dropoff(self):
+        self.local1.delete()
+        self.local2.delete()
+        obj = self.fresh()
+        obj.drop_off_included = True
+        calc = obj.calculation
+        self.assertEqual(calc['total'], Decimal('1000.00'))
+        self.assertTrue(calc['partial'])
+        self.assertIn('Не найдены подходящие локальные сборы', ' '.join(calc['warnings']))
+
+    def test_invalid_agent_terminal_not_saved(self):
+        other = ShippingLines.objects.create(lines='Другая линия')
+        wrong_agent = Agents.objects.create(line=other, agents='Чужой агент')
+        wrong_terminal = Terminals.objects.create(port=self.pod, terminal='Терминал POD')
+        data = {
+            'valid_from': '2026-03-01', 'valid_to': '2026-06-30', 'shipping_line': self.line.pk,
+            'agent': wrong_agent.pk, 'terminal': wrong_terminal.pk, 'container_size': self.container.pk,
+            'container_type': self.container.pk, 'freight_rate': '1000', 'currency': self.usd.pk,
+            'pol': self.port.pk, 'pod': self.pod.pk, 'freight_terms_in_pol': self.terms['FI'].pk,
+            'freight_terms_in_pod': self.terms['FO'].pk, 'city': self.city.pk,
+        }
+        response = self.client.post(reverse('rates:freightrate_update', args=[self.freight.pk]), data)
+        self.assertContains(response, 'Агент не относится к выбранной линии.')
+        self.assertContains(response, 'Терминал не относится к порту POL.')
+        self.assertIsNone(self.fresh().agent_id)
+
+    def test_exchange_rate_crud_and_validation(self):
+        from .models import ExchangeRate
+        create = reverse('rates:exchange_rate_create')
+        data = {'from_currency': self.rub.pk, 'to_currency': self.usd.pk,
+                'effective_date': '2026-01-01', 'rate': '0.01234567'}
+        self.assertRedirects(self.client.post(create, data), reverse('rates:exchange_rate_list'))
+        rate = ExchangeRate.objects.get(from_currency=self.rub, to_currency=self.usd)
+        response = self.client.get(reverse('rates:exchange_rate_list'))
+        self.assertContains(response, '0.01234567')
+        data['rate'] = '0.01000000'
+        self.assertRedirects(self.client.post(reverse('rates:exchange_rate_update', args=[rate.pk]), data),
+                             reverse('rates:exchange_rate_list'))
+        rate.refresh_from_db()
+        self.assertEqual(rate.rate, Decimal('0.01'))
+        self.assertRedirects(self.client.post(reverse('rates:exchange_rate_delete', args=[rate.pk])),
+                             reverse('rates:exchange_rate_list'))
+        self.assertFalse(ExchangeRate.objects.filter(pk=rate.pk).exists())
