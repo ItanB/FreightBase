@@ -46,7 +46,7 @@ class TariffForm(forms.ModelForm):
         return data
 
 
-from .models import LocalCosts, RailTariffImport, RailTariffExport
+from .models import LocalCosts, LocalCostLineCharge, DropOff, RailTariffImport, RailTariffExport
 
 
 class LocalCostsForm(TariffForm):
@@ -81,3 +81,36 @@ class RailTariffExportForm(RailTariffForm):
     class Meta:
         model = RailTariffExport
         fields = '__all__'
+
+
+class DropOffForm(TariffForm):
+    class Meta:
+        model = DropOff
+        fields = '__all__'
+
+
+class LocalCostChoiceField(forms.ModelChoiceField):
+    def label_from_instance(self, obj):
+        return (f"#{obj.pk} | {obj.line.lines} | {obj.port.sea_ports} | "
+                f"{obj.terminal.terminal} | {obj.agent.agents} | "
+                f"{obj.container_size.size}/{obj.container_type.type} | "
+                f"{obj.valid_from:%d.%m.%Y} – {obj.valid_to:%d.%m.%Y}")
+
+
+class LocalCostLineChargeForm(forms.ModelForm):
+    local_cost = LocalCostChoiceField(
+        label='Локальные сборы',
+        queryset=LocalCosts.objects.select_related(
+            'line', 'port', 'terminal', 'agent', 'container_size', 'container_type'
+        ).order_by('-valid_from', '-pk'),
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+
+    class Meta:
+        model = LocalCostLineCharge
+        fields = ['local_cost', 'charge_name', 'charge_amount', 'currency']
+        widgets = {
+            'charge_name': forms.TextInput(attrs={'class': 'form-control'}),
+            'charge_amount': forms.NumberInput(attrs={'class': 'form-control'}),
+            'currency': forms.Select(attrs={'class': 'form-select'}),
+        }

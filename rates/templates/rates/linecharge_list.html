@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% block title %}Дополнительные сборы линий{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1>Дополнительные сборы линий</h1>
+    <a href="{% url 'rates:linecharge_create' %}{% if filter_params.local_cost %}?local_cost={{ filter_params.local_cost|urlencode }}{% endif %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сбор</a>
+</div>
+<form method="get" class="row g-2 mb-4">
+    {% if filter_params.local_cost %}<input type="hidden" name="local_cost" value="{{ filter_params.local_cost }}">{% endif %}
+    <div class="col-md-3"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ filter_params.q }}"></div>
+    <div class="col-md-2"><select name="line" class="form-select" aria-label="Линия"><option value="">Все линии</option>
+        {% for line in lines %}<option value="{{ line.pk }}" {% if filter_params.line == line.pk|stringformat:'s' %}selected{% endif %}>{{ line.lines }}</option>{% endfor %}
+    </select></div>
+    <div class="col-md-2"><select name="port" class="form-select" aria-label="Порт"><option value="">Все порты</option>
+        {% for port in ports %}<option value="{{ port.pk }}" {% if filter_params.port == port.pk|stringformat:'s' %}selected{% endif %}>{{ port }}</option>{% endfor %}
+    </select></div>
+    <div class="col-md-2"><input type="date" name="date_from" aria-label="Дата начала локальных сборов от" class="form-control" value="{{ filter_params.date_from }}"></div>
+    <div class="col-md-2"><input type="date" name="date_to" aria-label="Дата окончания локальных сборов до" class="form-control" value="{{ filter_params.date_to }}"></div>
+    <div class="col-md-1"><button type="submit" class="btn btn-secondary w-100" aria-label="Фильтровать"><i class="fas fa-filter"></i></button></div>
+    <div class="col-md-1"><a href="{% url 'rates:linecharge_list' %}" class="btn btn-outline-secondary w-100" aria-label="Сбросить"><i class="fas fa-times"></i></a></div>
+</form>
+{% if filter_params.local_cost %}<p>Сборы для записи локальных сборов #{{ filter_params.local_cost }}. <a href="{% url 'rates:linecharge_list' %}">Показать все</a></p>{% endif %}
+<p class="text-muted">Период действия берётся из связанной записи локальных сборов.</p>
+<div class="table-responsive"><table class="table table-striped table-hover">
+<thead class="table-dark"><tr><th>ID</th><th>Локальные сборы</th><th>Линия</th><th>Агент</th><th>Порт</th><th>Терминал</th><th>Контейнер</th><th>Наименование</th><th>Сумма</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
+<tbody>{% for rate in rates %}
+<tr><td>{{ rate.pk }}</td><td>#{{ rate.local_cost_id }}</td><td>{{ rate.local_cost.line.lines }}</td><td>{{ rate.local_cost.agent.agents }}</td><td>{{ rate.local_cost.port.sea_ports }}</td><td>{{ rate.local_cost.terminal.terminal }}</td><td>{{ rate.local_cost.container_size.size }}/{{ rate.local_cost.container_type.type }}</td><td>{{ rate.charge_name }}</td><td>{{ rate.charge_amount }} {{ rate.currency.currency }}</td><td>{{ rate.local_cost.valid_from|date:'d.m.Y' }}</td><td>{{ rate.local_cost.valid_to|date:'d.m.Y' }}</td>
+<td><a href="{% url 'rates:linecharge_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:linecharge_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
+{% empty %}<tr><td colspan="12" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+{% include 'rates/tariff_pagination.html' %}
+{% endblock %}

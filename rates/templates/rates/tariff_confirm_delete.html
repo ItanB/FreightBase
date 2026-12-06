@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block title %}Удаление записи{% endblock %}
+{% block content %}<div class="card border-danger"><div class="card-header bg-danger text-white">Подтверждение удаления</div><div class="card-body">
+<p>Вы уверены, что хотите удалить запись <strong>{{ object }}</strong>?</p>
+{% if list_url == 'rates:localcosts_list' %}<p>Связанные дополнительные сборы также будут удалены.</p>{% endif %}
+<form method="post">{% csrf_token %}<button type="submit" class="btn btn-danger">Удалить</button> <a href="{% url list_url %}" class="btn btn-secondary">Отмена</a></form>
+</div></div>{% endblock %}

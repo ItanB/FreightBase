@@ -74,11 +74,6 @@ class FreightRatesDeleteView(SuccessMessageMixin, DeleteView):
     success_url = reverse_lazy('rates:freightrate_list')
     success_message = 'Ставка удалена.'
 
-class DropOffCreateView(SuccessMessageMixin, CreateView):
-    model = DropOff
-    template_name = 'rates/dropoff_list.html'
-    success_url = reverse_lazy('rates:dropoff_list')
-
 class Login (SuccessMessageMixin, CreateView):
     model = User
     template_name = 'rates/login.html'
@@ -93,7 +88,8 @@ class Logout (SuccessMessageMixin, DeleteView):
 from django.db.models import Prefetch
 from django.utils.dateparse import parse_date
 from .models import ShippingLines, Ports, Operator, Cities, LocalCostLineCharge
-from .forms import LocalCostsForm, RailTariffImportForm, RailTariffExportForm
+from .forms import (LocalCostsForm, RailTariffImportForm, RailTariffExportForm,
+                    DropOffForm, LocalCostLineChargeForm)
 
 
 class FilteredTariffListView(ListView):
@@ -102,6 +98,8 @@ class FilteredTariffListView(ListView):
     related_fields = ()
     search_fields = ()
     filter_fields = ()
+    date_lookups = (('date_from', 'valid_from__gte'), ('date_to', 'valid_to__lte'))
+    ordering_fields = ('-valid_from', '-pk')
 
     def get_queryset(self):
         queryset = super().get_queryset().select_related(*self.related_fields)
@@ -115,14 +113,14 @@ class FilteredTariffListView(ListView):
             value = self.request.GET.get(field, '')
             if value.isascii() and value.isdecimal() and len(value) <= 19 and int(value) <= 9223372036854775807:
                 queryset = queryset.filter(**{field + '_id': value})
-        for param, lookup in (('date_from', 'valid_from__gte'), ('date_to', 'valid_to__lte')):
+        for param, lookup in self.date_lookups:
             try:
                 value = parse_date(self.request.GET.get(param, ''))
             except ValueError:
                 value = None
             if value:
                 queryset = queryset.filter(**{lookup: value})
-        return queryset.order_by('-valid_from', '-pk')
+        return queryset.order_by(*self.ordering_fields)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -257,4 +255,97 @@ class RailExportUpdateView(TariffFormViewMixin, UpdateView):
 class RailExportDeleteView(TariffDeleteViewMixin, DeleteView):
     model = RailTariffExport
     list_url = 'rates:railexport_list'
+    success_url = reverse_lazy(list_url)
+
+
+class DropOffListView(FilteredTariffListView):
+    model = DropOff
+    template_name = 'rates/dropoff_list.html'
+    related_fields = ('line', 'city', 'container_size', 'container_type')
+    search_fields = ('line__lines', 'city__name')
+    filter_fields = ('line', 'city')
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['lines'] = ShippingLines.objects.order_by('lines')
+        context['cities'] = Cities.objects.all()
+        return context
+
+
+class DropOffCreateView(TariffFormViewMixin, CreateView):
+    model = DropOff
+    form_class = DropOffForm
+    list_url = 'rates:dropoff_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Стоимость Drop-off'
+
+
+class DropOffUpdateView(TariffFormViewMixin, UpdateView):
+    model = DropOff
+    form_class = DropOffForm
+    list_url = 'rates:dropoff_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Стоимость Drop-off'
+
+
+class DropOffDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = DropOff
+    list_url = 'rates:dropoff_list'
+    success_url = reverse_lazy(list_url)
+
+
+class LocalCostLineChargeListView(FilteredTariffListView):
+    model = LocalCostLineCharge
+    template_name = 'rates/linecharge_list.html'
+    related_fields = ('currency', 'local_cost__line', 'local_cost__port',
+                      'local_cost__terminal', 'local_cost__agent',
+                      'local_cost__container_size', 'local_cost__container_type')
+    search_fields = ('charge_name', 'local_cost__line__lines', 'local_cost__port__sea_ports',
+                     'local_cost__terminal__terminal', 'local_cost__agent__agents')
+    filter_fields = ('local_cost',)
+    date_lookups = (('date_from', 'local_cost__valid_from__gte'),
+                    ('date_to', 'local_cost__valid_to__lte'))
+    ordering_fields = ('-local_cost__valid_from', '-pk')
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        for param in ('line', 'port'):
+            value = self.request.GET.get(param, '')
+            if value.isascii() and value.isdecimal() and len(value) <= 19 and int(value) <= 9223372036854775807:
+                queryset = queryset.filter(**{'local_cost__' + param + '_id': value})
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['lines'] = ShippingLines.objects.order_by('lines')
+        return context
+
+
+class LineChargeCreateView(TariffFormViewMixin, CreateView):
+    model = LocalCostLineCharge
+    form_class = LocalCostLineChargeForm
+    list_url = 'rates:linecharge_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Дополнительный сбор линии'
+
+    def get_initial(self):
+        initial = super().get_initial()
+        value = self.request.GET.get('local_cost', '')
+        if value.isascii() and value.isdecimal() and len(value) <= 19 and int(value) <= 9223372036854775807:
+            if LocalCosts.objects.filter(pk=value).exists():
+                initial['local_cost'] = value
+        return initial
+
+
+class LineChargeUpdateView(TariffFormViewMixin, UpdateView):
+    model = LocalCostLineCharge
+    form_class = LocalCostLineChargeForm
+    list_url = 'rates:linecharge_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Дополнительный сбор линии'
+
+
+class LineChargeDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = LocalCostLineCharge
+    list_url = 'rates:linecharge_list'
     success_url = reverse_lazy(list_url)

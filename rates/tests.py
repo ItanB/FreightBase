@@ -5,7 +5,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .models import (
-    Agents, Cities, ContainerSizesTypes, Currencies, LocalCostLineCharge,
+    Agents, Cities, ContainerSizesTypes, Currencies, DropOff, LocalCostLineCharge,
     LocalCosts, Operator, Ports, RailStations, RailTariffExport,
     RailTariffImport, ShippingLines, Terminals,
 )
@@ -107,3 +107,96 @@ class TariffPagesTests(TestCase):
         self.assertEqual(len(response.context['rates']), 25)
         response = self.client.get(reverse('rates:localcosts_list'), {'line': self.line.pk, 'page': 2})
         self.assertEqual(len(response.context['rates']), 2)
+
+
+    def test_dropoff_create_list_edit_delete_and_validation(self):
+        base = reverse('rates:dropoff_list')
+        create = reverse('rates:dropoff_create')
+        data = {'line': self.line.pk, 'city': self.city.pk,
+                'container_size': self.container.pk, 'container_type': self.container.pk,
+                'drop_off_cost': '450.50', 'valid_from': '2026-02-01', 'valid_to': '2026-10-31'}
+        self.assertEqual(self.client.get(create).status_code, 200)
+        bad = dict(data, valid_from='2026-11-01')
+        response = self.client.post(create, bad)
+        self.assertContains(response, 'Дата начала не может быть позже даты окончания.')
+        self.assertFalse(DropOff.objects.exists())
+        self.assertRedirects(self.client.post(create, data), base)
+        obj = DropOff.objects.get()
+        response = self.client.get(base, {'line': self.line.pk, 'city': self.city.pk})
+        self.assertContains(response, 'Тестовый город')
+        self.assertContains(response, '450.50')
+        self.assertContains(self.client.get(base, {'q': 'нет совпадений'}), 'Нет записей')
+        self.assertContains(self.client.get(base, {'date_from': '2027-01-01'}), 'Нет записей')
+        update = reverse('rates:dropoff_update', args=[obj.pk])
+        data['drop_off_cost'] = '99.99'
+        self.assertEqual(self.client.get(update).status_code, 200)
+        self.assertRedirects(self.client.post(update, data), base)
+        obj.refresh_from_db()
+        self.assertEqual(obj.drop_off_cost, Decimal('99.99'))
+        delete = reverse('rates:dropoff_delete', args=[obj.pk])
+        self.assertEqual(self.client.get(delete).status_code, 200)
+        self.assertTrue(DropOff.objects.filter(pk=obj.pk).exists())
+        self.assertRedirects(self.client.post(delete), base)
+        self.assertFalse(DropOff.objects.filter(pk=obj.pk).exists())
+
+    def test_charges_create_list_edit_delete_and_parent_selection(self):
+        base = reverse('rates:linecharge_list')
+        create = reverse('rates:linecharge_create')
+        data = {'local_cost': self.local.pk, 'charge_name': 'Дополнительная плата',
+                'charge_amount': '42.50', 'currency': self.rub.pk}
+        response = self.client.get(create, {'local_cost': self.local.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['form'].initial['local_cost'], str(self.local.pk))
+        self.assertContains(response, 'Терминал А')
+        self.assertContains(response, 'Агент А')
+        self.assertContains(self.client.get(reverse('rates:localcosts_list')),
+                            create + '?local_cost=' + str(self.local.pk))
+        self.assertRedirects(self.client.post(create, data), base)
+        obj = LocalCostLineCharge.objects.get(charge_name='Дополнительная плата')
+        response = self.client.get(base, {'local_cost': self.local.pk, 'line': self.line.pk, 'port': self.port.pk})
+        self.assertContains(response, 'Дополнительная плата')
+        self.assertContains(response, '42.50 RUB')
+        self.assertContains(response, 'Терминал А')
+        self.assertContains(response, '01.01.2026')
+        self.assertContains(self.client.get(base, {'q': 'не найдено'}), 'Нет записей')
+        self.assertContains(self.client.get(base, {'date_from': '2027-01-01'}), 'Нет записей')
+        update = reverse('rates:linecharge_update', args=[obj.pk])
+        self.assertEqual(self.client.get(update).status_code, 200)
+        data['charge_amount'] = '55.00'
+        self.assertRedirects(self.client.post(update, data), base)
+        obj.refresh_from_db()
+        self.assertEqual(obj.charge_amount, Decimal('55.00'))
+        delete = reverse('rates:linecharge_delete', args=[obj.pk])
+        self.assertEqual(self.client.get(delete).status_code, 200)
+        self.assertRedirects(self.client.post(delete), base)
+        self.assertTrue(LocalCosts.objects.filter(pk=self.local.pk).exists())
+        self.assertFalse(LocalCostLineCharge.objects.filter(pk=obj.pk).exists())
+
+    def test_linecharge_rejects_invalid_parent_and_empty_fields(self):
+        url = reverse('rates:linecharge_create')
+        data = {'local_cost': 999, 'charge_name': 'Тест', 'charge_amount': '1.00', 'currency': self.usd.pk}
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('local_cost', response.context['form'].errors)
+        self.assertFalse(LocalCostLineCharge.objects.filter(charge_name='Тест').exists())
+        response = self.client.get(url, {'local_cost': '99999999999999999999'})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('local_cost', response.context['form'].initial)
+
+    def test_linecharge_filter_pagination_and_preserved_filters(self):
+        for i in range(26):
+            LocalCostLineCharge.objects.create(local_cost=self.local, charge_name=f'Документ {i}',
+                                               charge_amount=5, currency=self.usd)
+        url = reverse('rates:linecharge_list')
+        response = self.client.get(url, {'local_cost': self.local.pk, 'q': 'Документ'})
+        self.assertEqual(len(response.context['rates']), 25)
+        self.assertContains(response, 'page=2')
+        self.assertContains(response, f'local_cost={self.local.pk}')
+        response = self.client.get(url, {'local_cost': self.local.pk, 'q': 'Документ', 'page': 2})
+        self.assertEqual(len(response.context['rates']), 2)
+
+    def test_new_filters_handle_malformed_values(self):
+        for kind in ('dropoff', 'linecharge'):
+            response = self.client.get(reverse('rates:' + kind + '_list'),
+                                       {'line': '99999999999999999999', 'date_from': '2026-99-99'})
+            self.assertEqual(response.status_code, 200)
