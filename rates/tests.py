@@ -371,7 +371,8 @@ class FreightCalculationTests(TestCase):
     def test_invalid_agent_terminal_not_saved(self):
         other = ShippingLines.objects.create(lines='Другая линия')
         wrong_agent = Agents.objects.create(line=other, agents='Чужой агент')
-        wrong_terminal = Terminals.objects.create(port=self.pod, terminal='Терминал POD')
+        other_port = Ports.objects.create(country='Россия', sea_ports='Другой порт')
+        wrong_terminal = Terminals.objects.create(port=other_port, terminal='Чужой терминал')
         data = {
             'valid_from': '2026-03-01', 'valid_to': '2026-06-30', 'shipping_line': self.line.pk,
             'agent': wrong_agent.pk, 'terminal': wrong_terminal.pk, 'container_size': self.container.pk,
@@ -381,7 +382,7 @@ class FreightCalculationTests(TestCase):
         }
         response = self.client.post(reverse('rates:freightrate_update', args=[self.freight.pk]), data)
         self.assertContains(response, 'Агент не относится к выбранной линии.')
-        self.assertContains(response, 'Терминал не относится к порту POL.')
+        self.assertContains(response, 'Терминал не относится ни к порту POL, ни к порту POD.')
         self.assertIsNone(self.fresh().agent_id)
 
     def test_exchange_rate_crud_and_validation(self):
@@ -401,3 +402,54 @@ class FreightCalculationTests(TestCase):
         self.assertRedirects(self.client.post(reverse('rates:exchange_rate_delete', args=[rate.pk])),
                              reverse('rates:exchange_rate_list'))
         self.assertFalse(ExchangeRate.objects.filter(pk=rate.pk).exists())
+
+
+    def test_pod_terminal_selects_pod_local_costs_and_allows_preview_and_save(self):
+        self.port.sea_ports = 'NANSHA'
+        self.port.save()
+        self.pod.sea_ports = 'SAINT-PETERSBURG'
+        self.pod.save()
+        plp = Terminals.objects.create(port=self.pod, terminal='ПЛП')
+        pod_local = LocalCosts.objects.create(
+            line=self.line, port=self.pod, terminal=plp, agent=self.agent1,
+            container_size=self.container, container_type=self.container,
+            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31), conversion=5,
+            thc=300, currency_thc=self.usd, thc_3d_cat=0, currency_thc_3d_cat=self.usd,
+        )
+        LocalCostLineCharge.objects.create(local_cost=pod_local, charge_name='Сбор ПЛП',
+                                           charge_amount=75, currency=self.usd)
+        # Без терминала остаётся прежний поиск по POL.
+        self.assertEqual(self.fresh().calculation['total'], Decimal('1325.00'))
+        obj = self.fresh()
+        obj.terminal = plp
+        self.assertEqual(obj.calculation['total'], Decimal('1430.00'))
+        self.assertEqual(obj._get_local_costs().pk, pod_local.pk)
+        self.assertEqual(obj.thc, Decimal('300'))
+        self.assertTrue(any(item['name'] == 'Сбор ПЛП' for item in obj.calculation['items']))
+        data = {
+            'valid_from': '2026-03-01', 'valid_to': '2026-06-30', 'shipping_line': self.line.pk,
+            'terminal': plp.pk, 'container_size': self.container.pk, 'container_type': self.container.pk,
+            'freight_rate': '1000.00', 'currency': self.usd.pk, 'pol': self.port.pk, 'pod': self.pod.pk,
+            'freight_terms_in_pol': self.terms['FI'].pk, 'freight_terms_in_pod': self.terms['FO'].pk,
+            'city': self.city.pk, 'preview': '1',
+        }
+        url = reverse('rates:freightrate_update', args=[self.freight.pk])
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['calculation']['total'], Decimal('1430.00'))
+        self.assertContains(response, 'Сбор ПЛП')
+        self.assertIsNone(self.fresh().terminal_id)
+        del data['preview']
+        self.assertRedirects(self.client.post(url, data), reverse('rates:freightrate_list'))
+        self.assertEqual(self.fresh().terminal_id, plp.pk)
+        self.assertEqual(self.fresh().calculation['total'], Decimal('1430.00'))
+
+    def test_terminal_outside_route_produces_partial_warning_in_calculation(self):
+        other_port = Ports.objects.create(country='Россия', sea_ports='Вне маршрута')
+        terminal = Terminals.objects.create(port=other_port, terminal='Терминал вне маршрута')
+        obj = self.fresh()
+        obj.terminal = terminal
+        calc = obj.calculation
+        self.assertTrue(calc['partial'])
+        self.assertIn('не относится к POL или POD', ' '.join(calc['warnings']))
+        self.assertFalse(any(item['kind'] in ('thc', 'line_charge') for item in calc['items']))

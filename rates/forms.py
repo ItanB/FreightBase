@@ -25,7 +25,7 @@ class FreightRatesForm(forms.ModelForm):
                    else 'form-select' if isinstance(field.widget, forms.Select) else 'form-control')
             field.widget.attrs.setdefault('class', css)
         self.fields['agent'].help_text = 'Необязательно. Если не указан, учитываются все подходящие агенты.'
-        self.fields['terminal'].help_text = 'Необязательно. Если не указан, учитываются все подходящие терминалы POL.'
+        self.fields['terminal'].help_text = 'Необязательно. Выберите терминал POL или POD; если не указан, используются локальные сборы POL.'
 
     def clean(self):
         cleaned_data = super().clean()
@@ -35,8 +35,9 @@ class FreightRatesForm(forms.ModelForm):
             raise ValidationError('Дата начала не может быть позже даты окончания.')
         if cleaned_data.get('agent') and cleaned_data.get('shipping_line') and cleaned_data['agent'].line_id != cleaned_data['shipping_line'].pk:
             self.add_error('agent', 'Агент не относится к выбранной линии.')
-        if cleaned_data.get('terminal') and cleaned_data.get('pol') and cleaned_data['terminal'].port_id != cleaned_data['pol'].pk:
-            self.add_error('terminal', 'Терминал не относится к порту POL.')
+        if (cleaned_data.get('terminal') and cleaned_data.get('pol') and cleaned_data.get('pod')
+                and cleaned_data['terminal'].port_id not in (cleaned_data['pol'].pk, cleaned_data['pod'].pk)):
+            self.add_error('terminal', 'Терминал не относится ни к порту POL, ни к порту POD.')
         if cleaned_data.get('drop_off_included') and not cleaned_data.get('city'):
             raise ValidationError('Если drop-off включён, нужно указать город.')
         return cleaned_data

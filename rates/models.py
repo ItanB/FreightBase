@@ -661,8 +661,11 @@ class FreightRates(models.Model):
 
     def _get_local_costs(self):
         """Совместимость: первая подходящая запись; расчёт использует все записи."""
+        terminal_port_id = self.terminal.port_id if self.terminal_id else self.pol_id
+        if terminal_port_id not in (self.pol_id, self.pod_id):
+            return None
         qs = LocalCosts.objects.filter(
-            line_id=self.shipping_line_id, port_id=self.pol_id,
+            line_id=self.shipping_line_id, port_id=terminal_port_id,
             container_size_id=self.container_size_id, container_type_id=self.container_type_id,
             valid_from__lte=self.valid_from, valid_to__gte=self.valid_from,
         ).order_by('pk')

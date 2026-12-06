@@ -58,11 +58,16 @@ def calculate_freight(freight):
         items.append({'name': name, 'amount': amount, 'source': source_note, 'kind': kind})
 
     add('Фрахт', freight.freight_rate, currency.currency)
+    terminal_port_id = freight.terminal.port_id if freight.terminal_id else freight.pol_id
+    if terminal_port_id not in (freight.pol_id, freight.pod_id):
+        warn('Выбранный терминал не относится к POL или POD; локальные сборы не включены.')
     qs = LocalCosts.objects.filter(
-        line_id=freight.shipping_line_id, port_id=freight.pol_id,
+        line_id=freight.shipping_line_id, port_id=terminal_port_id,
         container_size_id=freight.container_size_id, container_type_id=freight.container_type_id,
         valid_from__lte=date, valid_to__gte=date,
     ).select_related('currency_thc', 'agent', 'terminal').prefetch_related('line_charges__currency').order_by('pk')
+    if terminal_port_id not in (freight.pol_id, freight.pod_id):
+        qs = qs.none()
     if freight.agent_id:
         qs = qs.filter(agent_id=freight.agent_id)
     if freight.terminal_id:
