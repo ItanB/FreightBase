@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block title %}Удаление ставки{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-6">
+        <div class="card border-danger">
+            <div class="card-header bg-danger text-white">
+                <h5>Подтверждение удаления</h5>
+            </div>
+            <div class="card-body">
+                <p>Вы уверены, что хотите удалить ставку для <strong>{{ object.shipping_line.lines }}</strong> ({{ object.pol.sea_ports }} → {{ object.pod.sea_ports }})?</p>
+                <form method="post">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-danger"><i class="fas fa-trash"></i> Удалить</button>
+                    <a href="{% url 'rates:freightrate_list' %}" class="btn btn-secondary">Отмена</a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

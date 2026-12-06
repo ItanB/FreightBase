@@ -1,0 +1,21 @@
+from django.contrib import admin
+
+from .models import ShippingLines, Agents, Ports, Terminals, ContainerSizesTypes, Currencies, FreightTerms, LocalCosts, LocalCostLineCharge, FreightRates, FreightTerm, Cities, RailStations, DropOff, Operator, RailTariffImport, RailTariffExport
+
+admin.site.register(ShippingLines)
+admin.site.register(Agents)
+admin.site.register(Ports)
+admin.site.register(Terminals)
+admin.site.register(ContainerSizesTypes)
+admin.site.register(Currencies)
+admin.site.register(FreightTerms)
+admin.site.register(LocalCosts)
+admin.site.register(LocalCostLineCharge)
+admin.site.register(FreightRates)
+admin.site.register(FreightTerm)
+admin.site.register(Cities)
+admin.site.register(RailStations)
+admin.site.register(DropOff)
+admin.site.register(Operator)
+admin.site.register(RailTariffImport)
+admin.site.register(RailTariffExport)
