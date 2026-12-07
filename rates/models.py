@@ -172,6 +172,7 @@ class LocalCosts(models.Model):
         related_name='local_costs_as_size',
         limit_choices_to={'size__isnull': False}  # выбираются все записи, отображать можно size
     )
+    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
     container_type = models.ForeignKey(
         'ContainerSizesTypes',
         on_delete=models.PROTECT,
@@ -210,7 +211,7 @@ class LocalCosts(models.Model):
         verbose_name = "Локальные сборы линии"
         verbose_name_plural = "Локальные сборы линий"
         unique_together = [
-            ['valid_from', 'valid_to', 'port', 'terminal', 'line', 'agent', 'container_size', 'container_type']
+            ['valid_from', 'valid_to', 'port', 'terminal', 'line', 'agent', 'container_size', 'container_type', 'container_ownership']
         ]
         indexes = [
             models.Index(fields=['line', 'port', 'valid_from', 'valid_to']),
@@ -555,6 +556,7 @@ class FreightRates(models.Model):
         related_name='freight_rates_as_size',
         limit_choices_to={'size__isnull': False}
     )
+    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
     container_type = models.ForeignKey(
         'ContainerSizesTypes',
         on_delete=models.PROTECT,
@@ -643,7 +645,7 @@ class FreightRates(models.Model):
         verbose_name_plural = "Ставки фрахта"
         unique_together = [
             ['valid_from', 'valid_to', 'shipping_line', 'container_size', 'container_type',
-             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal']
+             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal', 'container_ownership']
         ]
         indexes = [
             models.Index(fields=['shipping_line', 'pol', 'valid_from', 'valid_to']),
@@ -666,7 +668,9 @@ class FreightRates(models.Model):
             return None
         qs = LocalCosts.objects.filter(
             line_id=self.shipping_line_id, port_id=terminal_port_id,
-            container_size_id=self.container_size_id, container_type_id=self.container_type_id,
+            container_size__size__iexact=self.container_size.size,
+            container_type__type__iexact=self.container_type.type,
+            container_ownership__iexact=self.container_ownership,
             valid_from__lte=self.valid_from, valid_to__gte=self.valid_from,
         ).order_by('pk')
         if self.agent_id:
@@ -806,6 +810,7 @@ class DropOff(models.Model):
         related_name='drop_off_as_size',
         limit_choices_to={'size__isnull': False}
     )
+    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
     container_type = models.ForeignKey(
         'ContainerSizesTypes',
         on_delete=models.PROTECT,
@@ -830,7 +835,7 @@ class DropOff(models.Model):
         verbose_name = "Стоимость доставки (drop-off)"
         verbose_name_plural = "Стоимости доставки (drop-off)"
         unique_together = [
-            ['line', 'city', 'container_size', 'container_type', 'valid_from', 'valid_to']
+            ['line', 'city', 'container_size', 'container_type', 'valid_from', 'valid_to', 'container_ownership']
         ]
         indexes = [
             models.Index(fields=['line', 'city', 'valid_from', 'valid_to']),
@@ -892,6 +897,7 @@ class RailTariffImport(models.Model):
         related_name='import_tariffs_as_size',
         limit_choices_to={'size__isnull': False}
     )
+    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
     container_type = models.ForeignKey(
         'ContainerSizesTypes',
         on_delete=models.PROTECT,
@@ -932,7 +938,7 @@ class RailTariffImport(models.Model):
         verbose_name_plural = "Ж/Д тарифы (импорт)"
         unique_together = [
             ['operator', 'port', 'city', 'station', 'container_size', 'container_type',
-             'weight_choice', 'valid_from', 'valid_to']
+             'weight_choice', 'valid_from', 'valid_to', 'container_ownership']
         ]
         indexes = [
             models.Index(fields=['port', 'city', 'valid_from', 'valid_to']),
@@ -984,6 +990,7 @@ class RailTariffExport(models.Model):
         related_name='export_tariffs_as_size',
         limit_choices_to={'size__isnull': False}
     )
+    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
     container_type = models.ForeignKey(
         'ContainerSizesTypes',
         on_delete=models.PROTECT,
@@ -1024,7 +1031,7 @@ class RailTariffExport(models.Model):
         verbose_name_plural = "Ж/Д тарифы (экспорт)"
         unique_together = [
             ['operator', 'city', 'station', 'port', 'container_size', 'container_type',
-             'weight_choice', 'valid_from', 'valid_to']
+             'weight_choice', 'valid_from', 'valid_to', 'container_ownership']
         ]
         indexes = [
             models.Index(fields=['port', 'city', 'valid_from', 'valid_to']),

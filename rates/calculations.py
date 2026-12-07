@@ -63,7 +63,9 @@ def calculate_freight(freight):
         warn('Выбранный терминал не относится к POL или POD; локальные сборы не включены.')
     qs = LocalCosts.objects.filter(
         line_id=freight.shipping_line_id, port_id=terminal_port_id,
-        container_size_id=freight.container_size_id, container_type_id=freight.container_type_id,
+        container_size__size__iexact=freight.container_size.size,
+        container_type__type__iexact=freight.container_type.type,
+        container_ownership__iexact=freight.container_ownership,
         valid_from__lte=date, valid_to__gte=date,
     ).select_related('currency_thc', 'agent', 'terminal').prefetch_related('line_charges__currency').order_by('pk')
     if terminal_port_id not in (freight.pol_id, freight.pod_id):
@@ -119,7 +121,9 @@ def calculate_freight(freight):
     if freight.city_id and not freight.drop_off_included:
         dropoffs = list(DropOff.objects.filter(
             line_id=freight.shipping_line_id, city_id=freight.city_id,
-            container_size_id=freight.container_size_id, container_type_id=freight.container_type_id,
+            container_size__size__iexact=freight.container_size.size,
+            container_type__type__iexact=freight.container_type.type,
+            container_ownership__iexact=freight.container_ownership,
             valid_from__lte=date, valid_to__gte=date,
         ).select_related('currency').order_by('pk')[:2])
         if not dropoffs:

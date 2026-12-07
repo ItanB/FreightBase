@@ -1,0 +1,1025 @@
+diff --git a/FREIGHT_CALCULATION_GUIDE.md b/FREIGHT_CALCULATION_GUIDE.md
+index 9451060..d5eff69 100644
+--- a/FREIGHT_CALCULATION_GUIDE.md
++++ b/FREIGHT_CALCULATION_GUIDE.md
+@@ -18,12 +18,12 @@
+ 
+ ## Правила расчёта
+ 
+-- Локальные сборы подбираются по линии, порту, размеру и типу контейнера. Запись должна действовать **на дату начала** фрахтовой ставки. Выбранный терминал должен относиться к POL или POD: поиск выполняется по порту этого терминала. Если терминал не выбран, поиск выполняется по POL. Агент и терминал необязательны; если они указаны, поиск ограничивается ими.
++- Локальные сборы подбираются по линии, порту, размеру, физическому типу и принадлежности контейнера. Пустая принадлежность соответствует только пустой. Запись должна действовать **на дату начала** фрахтовой ставки. Выбранный терминал должен относиться к POL или POD: поиск выполняется по порту этого терминала. Если терминал не выбран, поиск выполняется по POL. Агент и терминал необязательны; если они указаны, поиск ограничивается ими.
+ - При условиях **FI в POL и FO в POD (FIFO)** к фрахту добавляются THC и дополнительные сборы. При FILO, LIFO и LILO они не добавляются.
+ - Если подходят несколько записей, выбираются максимальный THC и максимальные дополнительные сборы по каждому названию после пересчёта. Названия сравниваются без учёта регистра и лишних пробелов. Если в одной записи несколько сборов с одним названием, сначала суммируются они.
+ - THC третьей категории в расчёт не включается; он остаётся справочным полем.
+ - Существующий процент «конвертации» начисляется на фрахт, если у подходящих локальных записей процент одинаковый. При разных процентах надбавка не применяется, показывается предупреждение и частичный итог.
+-- Drop-off добавляется, когда выбран город и не отмечено, что Drop-off уже включён в ставку. Если подходящих записей нет, их несколько, не задана валюта или отсутствует курс, компонент не добавляется, а итог помечается как частичный.
++- Drop-off подбирается по размеру, физическому типу и принадлежности контейнера и добавляется, когда выбран город и не отмечено, что Drop-off уже включён в ставку. Если подходящих записей нет, их несколько, не задана валюта или отсутствует курс, компонент не добавляется, а итог помечается как частичный.
+ - Для каждой пары валют используется ручной прямой или обратный курс на дату начала действия фрахтовой ставки; при отсутствии курса в этот день берётся последний предшествующий. Если в один день заданы и прямой, и обратный курсы, используется прямой. Кросс-курсы через третью валюту автоматически не рассчитываются. Введите нужную пару отдельно.
+ - Расчёт выполняется на дату начала ставки и динамически зависит от текущих записей сборов и курсов, а не сохраняется как исторический снимок. Изменение этих данных может изменить рассчитанные суммы. Суммы пересчитываются с точностью Decimal, итог округляется до двух знаков.
+ - В форме нажмите «Рассчитать без сохранения» после изменения полей, чтобы увидеть актуальный предварительный расчёт и источники выбранных сборов.
+diff --git a/rates/calculations.py b/rates/calculations.py
+index 2d3622b..53e1842 100644
+--- a/rates/calculations.py
++++ b/rates/calculations.py
+@@ -63,7 +63,9 @@ def calculate_freight(freight):
+         warn('Выбранный терминал не относится к POL или POD; локальные сборы не включены.')
+     qs = LocalCosts.objects.filter(
+         line_id=freight.shipping_line_id, port_id=terminal_port_id,
+-        container_size_id=freight.container_size_id, container_type_id=freight.container_type_id,
++        container_size__size__iexact=freight.container_size.size,
++        container_type__type__iexact=freight.container_type.type,
++        container_ownership__iexact=freight.container_ownership,
+         valid_from__lte=date, valid_to__gte=date,
+     ).select_related('currency_thc', 'agent', 'terminal').prefetch_related('line_charges__currency').order_by('pk')
+     if terminal_port_id not in (freight.pol_id, freight.pod_id):
+@@ -119,7 +121,9 @@ def calculate_freight(freight):
+     if freight.city_id and not freight.drop_off_included:
+         dropoffs = list(DropOff.objects.filter(
+             line_id=freight.shipping_line_id, city_id=freight.city_id,
+-            container_size_id=freight.container_size_id, container_type_id=freight.container_type_id,
++            container_size__size__iexact=freight.container_size.size,
++            container_type__type__iexact=freight.container_type.type,
++            container_ownership__iexact=freight.container_ownership,
+             valid_from__lte=date, valid_to__gte=date,
+         ).select_related('currency').order_by('pk')[:2])
+         if not dropoffs:
+diff --git a/rates/forms.py b/rates/forms.py
+index a22656a..0d03315 100644
+--- a/rates/forms.py
++++ b/rates/forms.py
+@@ -2,11 +2,19 @@ from django import forms
+ from django.core.exceptions import ValidationError
+ from .models import FreightRates, Currencies, FreightTerm, Ports, Cities
+ 
++def restrict_container_choices(form):
++    # COC/SOC — принадлежность, а не физический тип контейнера.
++    from django.db.models import Q
++    for name in ('container_type',):
++        if name in form.fields:
++            form.fields[name].queryset = form.fields[name].queryset.exclude(Q(type__iexact='COC') | Q(type__iexact='SOC'))
++
++
+ class FreightRatesForm(forms.ModelForm):
+     class Meta:
+         model = FreightRates
+         fields = [
+-            'valid_from', 'valid_to', 'shipping_line', 'agent', 'container_size', 'container_type',
++            'valid_from', 'valid_to', 'shipping_line', 'agent', 'container_size', 'container_type', 'container_ownership',
+             'freight_rate', 'currency', 'pol', 'pod', 'freight_terms_in_pol',
+             'freight_terms_in_pod', 'terminal', 'city', 'drop_off_included',
+             'special_rate_note', 'comments'
+@@ -24,11 +32,13 @@ class FreightRatesForm(forms.ModelForm):
+             css = ('form-check-input' if isinstance(field.widget, forms.CheckboxInput)
+                    else 'form-select' if isinstance(field.widget, forms.Select) else 'form-control')
+             field.widget.attrs.setdefault('class', css)
++        restrict_container_choices(self)
+         self.fields['agent'].help_text = 'Необязательно. Если не указан, учитываются все подходящие агенты.'
+         self.fields['terminal'].help_text = 'Необязательно. Выберите терминал POL или POD; если не указан, используются локальные сборы POL.'
+ 
+     def clean(self):
+         cleaned_data = super().clean()
++        cleaned_data['container_ownership'] = (cleaned_data.get('container_ownership') or '').strip().upper()
+         valid_from = cleaned_data.get('valid_from')
+         valid_to = cleaned_data.get('valid_to')
+         if valid_from and valid_to and valid_from > valid_to:
+@@ -50,11 +60,14 @@ class TariffForm(forms.ModelForm):
+             field.widget.attrs.setdefault(
+                 'class', 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'
+             )
++        restrict_container_choices(self)
+         for name in ('valid_from', 'valid_to'):
+             self.fields[name].widget = forms.DateInput(attrs={'type': 'date', 'class': 'form-control'})
+ 
+     def clean(self):
+         data = super().clean()
++        if 'container_ownership' in self.fields:
++            data['container_ownership'] = (data.get('container_ownership') or '').strip().upper()
+         if data.get('valid_from') and data.get('valid_to') and data['valid_from'] > data['valid_to']:
+             self.add_error(None, 'Дата начала не может быть позже даты окончания.')
+         return data
+@@ -107,7 +120,7 @@ class LocalCostChoiceField(forms.ModelChoiceField):
+     def label_from_instance(self, obj):
+         return (f"#{obj.pk} | {obj.line.lines} | {obj.port.sea_ports} | "
+                 f"{obj.terminal.terminal} | {obj.agent.agents} | "
+-                f"{obj.container_size.size}/{obj.container_type.type} | "
++                f"{obj.container_size.size}/{obj.container_type.type}/{obj.container_ownership or '—'} | "
+                 f"{obj.valid_from:%d.%m.%Y} – {obj.valid_to:%d.%m.%Y}")
+ 
+ 
+diff --git a/rates/models.py b/rates/models.py
+index 254a16c..b552117 100644
+--- a/rates/models.py
++++ b/rates/models.py
+@@ -172,6 +172,7 @@ class LocalCosts(models.Model):
+         related_name='local_costs_as_size',
+         limit_choices_to={'size__isnull': False}  # выбираются все записи, отображать можно size
+     )
++    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
+     container_type = models.ForeignKey(
+         'ContainerSizesTypes',
+         on_delete=models.PROTECT,
+@@ -210,7 +211,7 @@ class LocalCosts(models.Model):
+         verbose_name = "Локальные сборы линии"
+         verbose_name_plural = "Локальные сборы линий"
+         unique_together = [
+-            ['valid_from', 'valid_to', 'port', 'terminal', 'line', 'agent', 'container_size', 'container_type']
++            ['valid_from', 'valid_to', 'port', 'terminal', 'line', 'agent', 'container_size', 'container_type', 'container_ownership']
+         ]
+         indexes = [
+             models.Index(fields=['line', 'port', 'valid_from', 'valid_to']),
+@@ -555,6 +556,7 @@ class FreightRates(models.Model):
+         related_name='freight_rates_as_size',
+         limit_choices_to={'size__isnull': False}
+     )
++    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
+     container_type = models.ForeignKey(
+         'ContainerSizesTypes',
+         on_delete=models.PROTECT,
+@@ -643,7 +645,7 @@ class FreightRates(models.Model):
+         verbose_name_plural = "Ставки фрахта"
+         unique_together = [
+             ['valid_from', 'valid_to', 'shipping_line', 'container_size', 'container_type',
+-             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal']
++             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal', 'container_ownership']
+         ]
+         indexes = [
+             models.Index(fields=['shipping_line', 'pol', 'valid_from', 'valid_to']),
+@@ -666,7 +668,9 @@ class FreightRates(models.Model):
+             return None
+         qs = LocalCosts.objects.filter(
+             line_id=self.shipping_line_id, port_id=terminal_port_id,
+-            container_size_id=self.container_size_id, container_type_id=self.container_type_id,
++            container_size__size__iexact=self.container_size.size,
++            container_type__type__iexact=self.container_type.type,
++            container_ownership__iexact=self.container_ownership,
+             valid_from__lte=self.valid_from, valid_to__gte=self.valid_from,
+         ).order_by('pk')
+         if self.agent_id:
+@@ -806,6 +810,7 @@ class DropOff(models.Model):
+         related_name='drop_off_as_size',
+         limit_choices_to={'size__isnull': False}
+     )
++    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
+     container_type = models.ForeignKey(
+         'ContainerSizesTypes',
+         on_delete=models.PROTECT,
+@@ -830,7 +835,7 @@ class DropOff(models.Model):
+         verbose_name = "Стоимость доставки (drop-off)"
+         verbose_name_plural = "Стоимости доставки (drop-off)"
+         unique_together = [
+-            ['line', 'city', 'container_size', 'container_type', 'valid_from', 'valid_to']
++            ['line', 'city', 'container_size', 'container_type', 'valid_from', 'valid_to', 'container_ownership']
+         ]
+         indexes = [
+             models.Index(fields=['line', 'city', 'valid_from', 'valid_to']),
+@@ -892,6 +897,7 @@ class RailTariffImport(models.Model):
+         related_name='import_tariffs_as_size',
+         limit_choices_to={'size__isnull': False}
+     )
++    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
+     container_type = models.ForeignKey(
+         'ContainerSizesTypes',
+         on_delete=models.PROTECT,
+@@ -932,7 +938,7 @@ class RailTariffImport(models.Model):
+         verbose_name_plural = "Ж/Д тарифы (импорт)"
+         unique_together = [
+             ['operator', 'port', 'city', 'station', 'container_size', 'container_type',
+-             'weight_choice', 'valid_from', 'valid_to']
++             'weight_choice', 'valid_from', 'valid_to', 'container_ownership']
+         ]
+         indexes = [
+             models.Index(fields=['port', 'city', 'valid_from', 'valid_to']),
+@@ -984,6 +990,7 @@ class RailTariffExport(models.Model):
+         related_name='export_tariffs_as_size',
+         limit_choices_to={'size__isnull': False}
+     )
++    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
+     container_type = models.ForeignKey(
+         'ContainerSizesTypes',
+         on_delete=models.PROTECT,
+@@ -1024,7 +1031,7 @@ class RailTariffExport(models.Model):
+         verbose_name_plural = "Ж/Д тарифы (экспорт)"
+         unique_together = [
+             ['operator', 'city', 'station', 'port', 'container_size', 'container_type',
+-             'weight_choice', 'valid_from', 'valid_to']
++             'weight_choice', 'valid_from', 'valid_to', 'container_ownership']
+         ]
+         indexes = [
+             models.Index(fields=['port', 'city', 'valid_from', 'valid_to']),
+diff --git a/rates/templates/rates/dropoff_list.html b/rates/templates/rates/dropoff_list.html
+index c145ad1..c951c96 100644
+--- a/rates/templates/rates/dropoff_list.html
++++ b/rates/templates/rates/dropoff_list.html
+@@ -21,7 +21,7 @@
+ <div class="table-responsive"><table class="table table-striped table-hover">
+ <thead class="table-dark"><tr><th>ID</th><th>Линия</th><th>Город</th><th>Контейнер</th><th>Стоимость Drop-off</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
+ <tbody>{% for rate in rates %}
+-<tr><td>{{ rate.pk }}</td><td>{{ rate.line.lines }}</td><td>{{ rate.city.name }}</td><td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td><td>{{ rate.drop_off_cost }} {% if rate.currency %}{{ rate.currency.currency }}{% else %}<span class="text-danger">(валюта не указана)</span>{% endif %}</td><td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
++<tr><td>{{ rate.pk }}</td><td>{{ rate.line.lines }}</td><td>{{ rate.city.name }}</td><td>{{ rate.container_size.size }}/{{ rate.container_type.type }}{% if rate.container_ownership %} / {{ rate.container_ownership }}{% endif %}</td><td>{{ rate.drop_off_cost }} {% if rate.currency %}{{ rate.currency.currency }}{% else %}<span class="text-danger">(валюта не указана)</span>{% endif %}</td><td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
+ <td><a href="{% url 'rates:dropoff_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:dropoff_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
+ {% empty %}<tr><td colspan="8" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+ {% include 'rates/tariff_pagination.html' %}
+diff --git a/rates/templates/rates/freightrate_list.html b/rates/templates/rates/freightrate_list.html
+index 235a0e4..3092fbf 100644
+--- a/rates/templates/rates/freightrate_list.html
++++ b/rates/templates/rates/freightrate_list.html
+@@ -4,9 +4,10 @@
+ {% block content %}
+ <div class="d-flex justify-content-between align-items-center mb-3">
+     <h1>Фрахтовые ставки</h1>
++    <div class="d-flex gap-2 flex-wrap"><a href="{% url 'rates:freight_excel_import' %}" class="btn btn-outline-primary"><i class="fas fa-file-excel"></i> Загрузить Excel</a>
+     <a href="{% url 'rates:freightrate_create' %}" class="btn btn-primary">
+         <i class="fas fa-plus"></i> Добавить ставку
+-    </a>
++    </a></div>
+ </div>
+ 
+ <!-- Фильтры -->
+@@ -83,7 +84,7 @@
+                 <td>{{ rate.pol.sea_ports }}</td>
+                 <td>{{ rate.pod.sea_ports }}</td>
+                 <td>{% if rate.city %}{{ rate.city.name }}{% else %}-{% endif %}</td>
+-                <td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td>
++                <td>{{ rate.container_size.size }}/{{ rate.container_type.type }}{% if rate.container_ownership %} / {{ rate.container_ownership }}{% endif %}</td>
+                 <td>{{ rate.freight_rate }} {{ rate.currency.currency }}</td>
+                 <td><strong>{{ rate.total_rate|floatformat:2 }}</strong> {{ rate.currency.currency }}{% if rate.calculation.partial %}<br><span class="text-danger" title="{% for warning in rate.calculation.warnings %}{{ warning }} {% endfor %}">Частичный итог</span>{% endif %}</td>
+                 <td>{% if rate.special_rate_note %}<i class="fas fa-star text-warning"></i>{% endif %}</td>
+diff --git a/rates/templates/rates/linecharge_list.html b/rates/templates/rates/linecharge_list.html
+index c345d65..7356172 100644
+--- a/rates/templates/rates/linecharge_list.html
++++ b/rates/templates/rates/linecharge_list.html
+@@ -24,7 +24,7 @@
+ <div class="table-responsive"><table class="table table-striped table-hover">
+ <thead class="table-dark"><tr><th>ID</th><th>Локальные сборы</th><th>Линия</th><th>Агент</th><th>Порт</th><th>Терминал</th><th>Контейнер</th><th>Наименование</th><th>Сумма</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
+ <tbody>{% for rate in rates %}
+-<tr><td>{{ rate.pk }}</td><td>#{{ rate.local_cost_id }}</td><td>{{ rate.local_cost.line.lines }}</td><td>{{ rate.local_cost.agent.agents }}</td><td>{{ rate.local_cost.port.sea_ports }}</td><td>{{ rate.local_cost.terminal.terminal }}</td><td>{{ rate.local_cost.container_size.size }}/{{ rate.local_cost.container_type.type }}</td><td>{{ rate.charge_name }}</td><td>{{ rate.charge_amount }} {{ rate.currency.currency }}</td><td>{{ rate.local_cost.valid_from|date:'d.m.Y' }}</td><td>{{ rate.local_cost.valid_to|date:'d.m.Y' }}</td>
++<tr><td>{{ rate.pk }}</td><td>#{{ rate.local_cost_id }}</td><td>{{ rate.local_cost.line.lines }}</td><td>{{ rate.local_cost.agent.agents }}</td><td>{{ rate.local_cost.port.sea_ports }}</td><td>{{ rate.local_cost.terminal.terminal }}</td><td>{{ rate.local_cost.container_size.size }}/{{ rate.local_cost.container_type.type }}{% if rate.local_cost.container_ownership %} / {{ rate.local_cost.container_ownership }}{% endif %}</td><td>{{ rate.charge_name }}</td><td>{{ rate.charge_amount }} {{ rate.currency.currency }}</td><td>{{ rate.local_cost.valid_from|date:'d.m.Y' }}</td><td>{{ rate.local_cost.valid_to|date:'d.m.Y' }}</td>
+ <td><a href="{% url 'rates:linecharge_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:linecharge_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
+ {% empty %}<tr><td colspan="12" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+ {% include 'rates/tariff_pagination.html' %}
+diff --git a/rates/templates/rates/localcosts_list.html b/rates/templates/rates/localcosts_list.html
+index 4846f26..504b9bd 100644
+--- a/rates/templates/rates/localcosts_list.html
++++ b/rates/templates/rates/localcosts_list.html
+@@ -21,7 +21,7 @@
+ <div class="table-responsive"><table class="table table-striped table-hover">
+ <thead class="table-dark"><tr><th>ID</th><th>Линия</th><th>Агент</th><th>Порт</th><th>Терминал</th><th>Контейнер</th><th>Конвертация</th><th>THC</th><th>THC 3-й категории</th><th>Доп. сборы</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
+ <tbody>{% for rate in rates %}
+-<tr><td>{{ rate.id }}</td><td>{{ rate.line.lines }}</td><td>{{ rate.agent.agents }}</td><td>{{ rate.port.sea_ports }}</td><td>{{ rate.terminal.terminal }}</td><td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td><td>{{ rate.conversion }}%</td><td>{{ rate.thc }} {{ rate.currency_thc.currency }}</td><td>{{ rate.thc_3d_cat }} {{ rate.currency_thc_3d_cat.currency }}</td>
++<tr><td>{{ rate.id }}</td><td>{{ rate.line.lines }}</td><td>{{ rate.agent.agents }}</td><td>{{ rate.port.sea_ports }}</td><td>{{ rate.terminal.terminal }}</td><td>{{ rate.container_size.size }}/{{ rate.container_type.type }}{% if rate.container_ownership %} / {{ rate.container_ownership }}{% endif %}</td><td>{{ rate.conversion }}%</td><td>{{ rate.thc }} {{ rate.currency_thc.currency }}</td><td>{{ rate.thc_3d_cat }} {{ rate.currency_thc_3d_cat.currency }}</td>
+ <td>{% for charge in rate.line_charges.all %}<div>{{ charge.charge_name }}: {{ charge.charge_amount }} {{ charge.currency.currency }}</div>{% empty %}—{% endfor %}
+ <div><a href="{% url 'rates:linecharge_list' %}?local_cost={{ rate.pk }}">Все сборы</a> · <a href="{% url 'rates:linecharge_create' %}?local_cost={{ rate.pk }}">Добавить</a></div></td>
+ <td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
+diff --git a/rates/templates/rates/rail_list_content.html b/rates/templates/rates/rail_list_content.html
+index de29d82..9d309bd 100644
+--- a/rates/templates/rates/rail_list_content.html
++++ b/rates/templates/rates/rail_list_content.html
+@@ -13,7 +13,7 @@
+ <thead class="table-dark"><tr><th>ID</th><th>Оператор</th>{% if direction == 'import' %}<th>Порт отправления</th><th>Город назначения</th><th>Станция назначения</th>{% else %}<th>Город отправления</th><th>Станция отправления</th><th>Порт назначения</th>{% endif %}<th>Контейнер</th><th>Вес</th><th>Ставка</th><th>Охрана</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
+ <tbody>{% for rate in rates %}<tr><td>{{ rate.id }}</td><td>{{ rate.operator.name }}</td>
+ {% if direction == 'import' %}<td>{{ rate.port.sea_ports }}</td><td>{{ rate.city.name }}</td><td>{{ rate.station.station }}</td>{% else %}<td>{{ rate.city.name }}</td><td>{{ rate.station.station }}</td><td>{{ rate.port.sea_ports }}</td>{% endif %}
+-<td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td><td>{{ rate.get_weight_choice_display }}</td><td>{{ rate.rate }} {{ rate.rate_currency.currency }}</td><td>{{ rate.security_cost }} {{ rate.security_currency.currency }}</td><td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
++<td>{{ rate.container_size.size }}/{{ rate.container_type.type }}{% if rate.container_ownership %} / {{ rate.container_ownership }}{% endif %}</td><td>{{ rate.get_weight_choice_display }}</td><td>{{ rate.rate }} {{ rate.rate_currency.currency }}</td><td>{{ rate.security_cost }} {{ rate.security_currency.currency }}</td><td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
+ <td><a href="{% url update_url rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url delete_url rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
+ {% empty %}<tr><td colspan="12" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+ {% include 'rates/tariff_pagination.html' %}
+diff --git a/rates/tests.py b/rates/tests.py
+index 4d1fddf..a360d83 100644
+--- a/rates/tests.py
++++ b/rates/tests.py
+@@ -453,3 +453,137 @@ class FreightCalculationTests(TestCase):
+         self.assertTrue(calc['partial'])
+         self.assertIn('не относится к POL или POD', ' '.join(calc['warnings']))
+         self.assertFalse(any(item['kind'] in ('thc', 'line_charge') for item in calc['items']))
++
++    def excel_upload(self, rows, headers=None):
++        from io import BytesIO
++        from openpyxl import Workbook
++        from django.core.files.uploadedfile import SimpleUploadedFile
++        from .excel_import import COLUMNS
++        book = Workbook()
++        sheet = book.active
++        sheet.append(headers or [label for _, label, _ in COLUMNS])
++        for row in rows:
++            sheet.append(row)
++        stream = BytesIO()
++        book.save(stream)
++        return SimpleUploadedFile('rates.xlsx', stream.getvalue(),
++                                  content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
++
++    def excel_row(self, **overrides):
++        from .excel_import import COLUMNS
++        values = {'valid_from': '01.03.2026', 'valid_to': '30.06.2026', 'shipping_line': 'Линия',
++                  'agent': '', 'pol': 'POL', 'pod': 'POD', 'container_size_text': '40',
++                  'container_type_text': 'HC', 'freight_rate': '1000.00', 'currency': 'USD',
++                  'freight_terms_in_pol': 'FI', 'freight_terms_in_pod': 'FO',
++                  'special_rate_note': 'Специальная', 'container_ownership': 'COC', 'comments': 'Импорт',
++                  'drop_off_included': 'нет', 'city': 'Город'}
++        values.update(overrides)
++        return [values.get(key) for key, _, _ in COLUMNS]
++
++    def test_excel_import_and_duplicate_skip_with_calculation(self):
++        from .models import FreightRates
++        LocalCosts.objects.update(container_ownership='COC')
++        DropOff.objects.update(container_ownership='COC')
++        url = reverse('rates:freight_excel_import')
++        row = self.excel_row()
++        response = self.client.post(url, {'excel_file': self.excel_upload([row, row])})
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(response.context['result']['created'], 1)
++        self.assertEqual(response.context['result']['duplicates'], [3])
++        obj = FreightRates.objects.get(comments='Импорт')
++        self.assertEqual(obj.container_ownership, 'COC')
++        self.assertEqual(obj.calculation['total'], Decimal('1325.00'))
++        response = self.client.post(url, {'excel_file': self.excel_upload([row])})
++        self.assertEqual(response.context['result']['created'], 0)
++        self.assertEqual(response.context['result']['duplicates'], [2])
++        self.assertEqual(FreightRates.objects.filter(comments='Импорт').count(), 1)
++
++    def test_excel_any_invalid_row_means_no_rows_saved(self):
++        from .models import FreightRates
++        count = FreightRates.objects.count()
++        rows = [self.excel_row(), self.excel_row(shipping_line='НЕСУЩЕСТВУЮЩАЯ'),
++                self.excel_row(container_type_text='COC'), self.excel_row(drop_off_included='да', city='')]
++        response = self.client.post(reverse('rates:freight_excel_import'), {'excel_file': self.excel_upload(rows)})
++        result = response.context['result']
++        self.assertEqual(result['created'], 0)
++        self.assertEqual([number for number, _ in result['errors']], [3, 4, 5])
++        self.assertEqual(FreightRates.objects.count(), count)
++        self.assertContains(response, 'Импорт отменён')
++
++    def test_excel_boolean_true_requires_city_and_false_with_city_works(self):
++        from .models import FreightRates
++        rows = [self.excel_row(comments='С городом', drop_off_included='да', city='Город'),
++                self.excel_row(comments='Без города', drop_off_included='', city='')]
++        response = self.client.post(reverse('rates:freight_excel_import'), {'excel_file': self.excel_upload(rows)})
++        self.assertEqual(response.context['result']['created'], 2)
++        self.assertTrue(FreightRates.objects.get(comments='С городом').drop_off_included)
++        self.assertIsNone(FreightRates.objects.get(comments='Без города').city)
++
++    def test_excel_different_imported_field_is_not_duplicate(self):
++        from .models import FreightRates
++        rows = [self.excel_row(comments='Первый'), self.excel_row(comments='Второй')]
++        response = self.client.post(reverse('rates:freight_excel_import'), {'excel_file': self.excel_upload(rows)})
++        self.assertEqual(response.context['result']['created'], 2)
++        self.assertEqual(FreightRates.objects.filter(comments__in=['Первый', 'Второй']).count(), 2)
++
++    def test_excel_invalid_headers_file_and_formulas(self):
++        from django.core.files.uploadedfile import SimpleUploadedFile
++        from .models import FreightRates
++        url = reverse('rates:freight_excel_import')
++        count = FreightRates.objects.count()
++        response = self.client.post(url, {'excel_file': self.excel_upload([['x']], headers=['Линия'])})
++        self.assertContains(response, 'Отсутствуют обязательные столбцы')
++        response = self.client.post(url, {'excel_file': SimpleUploadedFile('bad.xlsx', b'garbage')})
++        self.assertContains(response, 'Не удалось прочитать')
++        response = self.client.post(url, {'excel_file': self.excel_upload([self.excel_row(freight_rate='=2+2')])})
++        self.assertIn('Формулы', response.context['result']['errors'][0][1])
++        self.assertEqual(FreightRates.objects.count(), count)
++
++    def test_excel_template_is_downloadable(self):
++        from io import BytesIO
++        from openpyxl import load_workbook
++        response = self.client.get(reverse('rates:freight_excel_template'))
++        self.assertEqual(response.status_code, 200)
++        book = load_workbook(BytesIO(response.content), read_only=True)
++        headers = [c.value for c in next(book.active.iter_rows())]
++        self.assertIn('POL', headers)
++        self.assertIn('POD', headers)
++        self.assertIn('Принадлежность контейнера', headers)
++        book.close()
++
++    def test_matching_uses_logical_container_values_and_ownership(self):
++        another = ContainerSizesTypes.objects.create(size='40', type='DC')
++        LocalCosts.objects.filter(pk=self.local1.pk).update(container_size=another, container_ownership='COC')
++        LocalCosts.objects.filter(pk=self.local2.pk).delete()
++        DropOff.objects.update(container_ownership='COC')
++        obj = self.fresh()
++        obj.container_ownership = 'COC'
++        calc = obj.calculation
++        self.assertEqual(calc['total'], Decimal('1295.00'))
++        self.assertFalse(calc['partial'])
++        obj = self.fresh()
++        obj.container_ownership = 'SOC'
++        self.assertTrue(obj.calculation['partial'])
++        self.assertFalse(any(item['kind'] == 'thc' for item in obj.calculation['items']))
++
++    def test_excel_can_import_terminal_at_pod(self):
++        from .models import FreightRates
++        port_terminal = Terminals.objects.create(port=self.pod, terminal='ПЛП')
++        response = self.client.post(reverse('rates:freight_excel_import'),
++            {'excel_file': self.excel_upload([self.excel_row(terminal='ПЛП (POD)')])})
++        self.assertEqual(response.context['result']['created'], 1)
++        self.assertEqual(FreightRates.objects.get(comments='Импорт').terminal_id, port_terminal.pk)
++
++    def test_excel_20_dc_coc_and_optional_terminal_header(self):
++        from .excel_import import COLUMNS
++        from .models import FreightRates
++        ContainerSizesTypes.objects.create(size='20', type='DC')
++        row = self.excel_row(container_size_text='20', container_type_text='DC', container_ownership='COC')
++        headers = [label for key, label, _ in COLUMNS if key != 'terminal']
++        terminal_index = [key for key, _, _ in COLUMNS].index('terminal')
++        del row[terminal_index]
++        response = self.client.post(reverse('rates:freight_excel_import'),
++                                    {'excel_file': self.excel_upload([row], headers=headers)})
++        self.assertEqual(response.context['result']['created'], 1)
++        obj = FreightRates.objects.get(comments='Импорт')
++        self.assertEqual((obj.container_size.size, obj.container_type.type, obj.container_ownership), ('20', 'DC', 'COC'))
+diff --git a/rates/urls.py b/rates/urls.py
+index 54c36d5..9546ffd 100644
+--- a/rates/urls.py
++++ b/rates/urls.py
+@@ -1,6 +1,6 @@
+ from django.urls import path
+ from .views import (
+-    FreightRatesListView, FreightRatesCreateView,
++    FreightRatesListView, FreightRatesCreateView, freight_excel_import, freight_excel_template,
+     FreightRatesUpdateView, FreightRatesDeleteView,
+     DropOffListView, DropOffCreateView, DropOffUpdateView, DropOffDeleteView,
+     ExchangeRateListView, ExchangeRateCreateView, ExchangeRateUpdateView, ExchangeRateDeleteView,
+@@ -15,6 +15,8 @@ app_name = 'rates'
+ urlpatterns = [
+     path('freight/', FreightRatesListView.as_view(), name='freightrate_list'),
+     path('freight/create/', FreightRatesCreateView.as_view(), name='freightrate_create'),
++    path('freight/import/', freight_excel_import, name='freight_excel_import'),
++    path('freight/import/template/', freight_excel_template, name='freight_excel_template'),
+     path('freight/<int:pk>/edit/', FreightRatesUpdateView.as_view(), name='freightrate_update'),
+     path('freight/<int:pk>/delete/', FreightRatesDeleteView.as_view(), name='freightrate_delete'),
+     path('freight/localcosts_list', LocalCostsListView.as_view(), name='localcosts_list'),
+diff --git a/rates/views.py b/rates/views.py
+index db9beec..f99f207 100644
+--- a/rates/views.py
++++ b/rates/views.py
+@@ -410,3 +410,41 @@ class ExchangeRateDeleteView(TariffDeleteViewMixin, DeleteView):
+     model = ExchangeRate
+     list_url = 'rates:exchange_rate_list'
+     success_url = reverse_lazy(list_url)
++
++
++from django import forms
++from django.db import IntegrityError
++from django.http import HttpResponse
++from django.shortcuts import render
++from django.views.decorators.http import require_http_methods, require_GET
++
++
++class FreightExcelUploadForm(forms.Form):
++    excel_file = forms.FileField(
++        label='Файл Excel (.xlsx)',
++        widget=forms.ClearableFileInput(attrs={'class': 'form-control', 'accept': '.xlsx'}),
++    )
++
++
++@require_http_methods(['GET', 'POST'])
++def freight_excel_import(request):
++    from .excel_import import import_rows, workbook_rows
++    form = FreightExcelUploadForm(request.POST or None, request.FILES or None)
++    result = None
++    if request.method == 'POST' and form.is_valid():
++        try:
++            rows = workbook_rows(form.cleaned_data['excel_file'])
++            result = import_rows(rows)
++        except ValueError as exc:
++            form.add_error('excel_file', str(exc))
++        except IntegrityError:
++            form.add_error('excel_file', 'Импорт отменён: данные конфликтуют с ограничениями базы или с параллельным изменением. Ни одна строка не сохранена.')
++    return render(request, 'rates/freight_excel_import.html', {'form': form, 'result': result})
++
++
++@require_GET
++def freight_excel_template(request):
++    from .excel_import import template_bytes
++    response = HttpResponse(template_bytes(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
++    response['Content-Disposition'] = 'attachment; filename="freight_rates_template.xlsx"'
++    return response
+diff --git a/EXCEL_IMPORT_GUIDE.md b/EXCEL_IMPORT_GUIDE.md
+new file mode 100644
+index 0000000..1b731e1
+--- /dev/null
++++ b/EXCEL_IMPORT_GUIDE.md
+@@ -0,0 +1,42 @@
++# Импорт фрахтовых ставок из Excel
++
++## Установка
++
++1. Остановите Django. **Сделайте резервную копию базы**; при SQLite сохраните файл `db.sqlite3` после остановки сервера. Сохраните также текущий коммит проекта.
++2. Примените патч и установите зависимости в виртуальном окружении проекта:
++
++   ```bash
++   python -m pip install -r requirements.txt
++   ```
++
++   Используйте интерпретатор проекта в PyCharm. Django 5.1.3 и Python 3.13 поддерживаются.
++3. Выполните:
++
++   ```bash
++   python manage.py migrate
++   python manage.py check
++   python manage.py test rates
++   ```
++
++4. На странице «Фрахтовые ставки» нажмите «Загрузить Excel» и скачайте шаблон.
++
++**Важно про перенос данных.** Добавлено поле принадлежности в фрахтовые ставки, локальные сборы, Drop-off и железнодорожные тарифы. Для старых записей, где техническое поле типа содержит COC или SOC, миграция переносит COC/SOC в принадлежность, а физический тип берёт из второй части выбранной записи размера, например `20 / DC → DC`. Это правило подтверждено для текущих данных. Если физический тип определить невозможно, миграция останавливается до изменения схемы и перечисляет записи, которые нужно исправить в старой версии проекта. Другие значения типа остаются без изменений; их принадлежность пустая. Перед обновлением проверьте исходные значения.
++
++При обновлении ограничений уникальности могут обнаружиться конфликтующие существующие записи; миграция не удаляет их автоматически. Если миграция выдаёт ошибку, остановитесь, сохраните её текст и проверьте базу. Миграция переноса данных необратима штатной командой Django: для восстановления исходных данных нужны резервная копия базы и прежний код.
++
++## Формат файла
++
++- Только `.xlsx`, первый лист, максимум 5 МБ и 5000 строк. Загрузите данные как значения, не формулы. Все заголовки должны присутствовать, кроме необязательного столбца «Терминал»; часть ячеек может оставаться пустой. Скачанный шаблон содержит все нужные столбцы.
++- Даты: настоящие даты Excel, `ДД.ММ.ГГГГ` или `ГГГГ-ММ-ДД`. Ставка — неотрицательное число без обозначения валюты.
++- Линия, порт, валюта, условия, агент и город берутся только из существующих справочников. Агент должен относиться к линии. Для порта с неоднозначным названием используйте `порт (страна)`.
++- В справочнике контейнеров должна существовать пара размера и физического типа, например `20 / DC`. Принадлежность `COC` или `SOC` вводится в отдельный столбец, не в «Тип контейнера». Значение принадлежности может быть пустым и сохраняется в верхнем регистре.
++- Условия: `FI` или `LI` для POL и `FO` или `LO` для POD.
++- «Специальная ставка» сохраняется в поле текстового примечания к специальной ставке, а не как отдельная денежная сумма.
++- `Drop off включён`: `да`, `нет` или пусто. При `да` требуется город. При указанном городе и `нет` стоимость ищется в базе. Оба поля могут быть пустыми. Терминал можно указать в необязательном столбце «Терминал», по названию или в виде `терминал (порт)`. Он должен относиться к POL или POD. Если терминал не указан, локальные сборы ищутся по POL; его можно указать и после импорта.
++- Локальные сборы и Drop-off теперь сопоставляются по физическому размеру, типу и принадлежности. Пустая принадлежность сопоставляется только с пустой. Проверьте принадлежность в справочниках для новых ставок, иначе расчёт может быть частичным.
++
++## Проверка и повторы
++
++Строки проверяются до записи. При ошибке в любой строке весь файл отклоняется; в отчёте отображаются номера и сообщения. Справочники автоматически не изменяются. Точные повторы **всех импортируемых полей** включая терминал пропускаются, включая повторы внутри файла. Остальные строки сохраняются одной транзакцией. Существующие ставки не перезаписываются. Если разные строки конфликтуют с ограничениями базы, импорт отменяется, а не меняет существующие данные.
++
++Импорт доступен в том же контуре доступа, что и существующие страницы проекта. Перед размещением в открытом интернете настройте аутентификацию и права доступа для изменяющих данные страниц.
+diff --git a/requirements.txt b/requirements.txt
+new file mode 100644
+index 0000000..9bda6f9
+--- /dev/null
++++ b/requirements.txt
+@@ -0,0 +1,4 @@
++Django>=5.1.3,<5.3
++openpyxl>=3.1.5,<4
++# Защита XML при чтении загружаемых файлов Excel
++defusedxml>=0.7.1,<1
+diff --git a/rates/excel_import.py b/rates/excel_import.py
+new file mode 100644
+index 0000000..ec110b0
+--- /dev/null
++++ b/rates/excel_import.py
+@@ -0,0 +1,321 @@
++"""Импорт фрахтовых ставок из .xlsx без изменения справочников."""
++from datetime import date, datetime
++from decimal import Decimal, InvalidOperation
++from io import BytesIO
++from zipfile import BadZipFile, ZipFile
++
++from django.core.exceptions import ValidationError
++from django.db import transaction
++from django.db.models import Q
++from openpyxl import Workbook, load_workbook
++from openpyxl.styles import Font, PatternFill
++from openpyxl.utils import get_column_letter
++
++from .forms import FreightRatesForm
++from .models import Agents, Cities, ContainerSizesTypes, Currencies, FreightRates, FreightTerm, Ports, ShippingLines, Terminals
++
++MAX_FILE_BYTES = 5 * 1024 * 1024
++MAX_EXPANDED_BYTES = 40 * 1024 * 1024
++MAX_ROWS = 5000
++MAX_COLUMNS = 40
++
++# Ключи являются именами полей формы или вспомогательными именами справочников.
++COLUMNS = [
++    ('valid_from', 'Дата начала действия', True),
++    ('valid_to', 'Дата окончания действия', True),
++    ('shipping_line', 'Линия', True),
++    ('agent', 'Агент линии', False),
++    ('pol', 'POL', True),
++    ('pod', 'POD', True),
++    ('terminal', 'Терминал', False),
++    ('container_size_text', 'Размер контейнера', True),
++    ('container_type_text', 'Тип контейнера', True),
++    ('freight_rate', 'Ставка фрахта', True),
++    ('currency', 'Валюта', True),
++    ('freight_terms_in_pol', 'Условие в POL', True),
++    ('freight_terms_in_pod', 'Условие в POD', True),
++    ('special_rate_note', 'Специальная ставка', False),
++    ('container_ownership', 'Принадлежность контейнера', False),
++    ('comments', 'Комментарий', False),
++    ('drop_off_included', 'Drop off включён', False),
++    ('city', 'Город drop off', False),
++]
++
++
++def normal(value):
++    return ' '.join(str(value or '').strip().split()).casefold().replace('ё', 'е')
++
++
++def text(value):
++    if value is None:
++        return ''
++    if isinstance(value, float) and value.is_integer():
++        return str(int(value))
++    return str(value).strip()
++
++
++def template_bytes():
++    book = Workbook()
++    sheet = book.active
++    sheet.title = 'Ставки'
++    sheet.append([title for _, title, _ in COLUMNS])
++    sheet.freeze_panes = 'A2'
++    for i, (_, title, required) in enumerate(COLUMNS, 1):
++        cell = sheet.cell(1, i)
++        cell.font = Font(bold=True, color='FFFFFF')
++        cell.fill = PatternFill('solid', fgColor='1F4E78' if required else '54708F')
++        sheet.column_dimensions[get_column_letter(i)].width = max(16, min(32, len(title) + 3))
++    output = BytesIO()
++    book.save(output)
++    return output.getvalue()
++
++
++def read_date(value, title):
++    if isinstance(value, datetime):
++        return value.date()
++    if isinstance(value, date):
++        return value
++    raw = text(value)
++    for fmt in ('%d.%m.%Y', '%Y-%m-%d'):
++        try:
++            return datetime.strptime(raw, fmt).date()
++        except ValueError:
++            pass
++    raise ValueError(f'{title}: укажите дату в формате ДД.ММ.ГГГГ или ГГГГ-ММ-ДД.')
++
++
++def read_bool(value):
++    if value is None or text(value) == '':
++        return False
++    if isinstance(value, bool):
++        return value
++    v = normal(value)
++    if v in ('да', 'yes', 'true', '1', '1.0'):
++        return True
++    if v in ('нет', 'no', 'false', '0', '0.0'):
++        return False
++    raise ValueError('Drop off включён: укажите «да», «нет» или оставьте пустым.')
++
++
++def read_amount(value):
++    try:
++        amount = Decimal(text(value).replace(' ', '').replace('\u00a0', '').replace(',', '.'))
++        if not amount.is_finite() or amount < 0:
++            raise InvalidOperation
++        return amount
++    except (InvalidOperation, ValueError):
++        raise ValueError('Ставка фрахта: укажите неотрицательное число без валюты.')
++
++
++class ImportFreightForm(FreightRatesForm):
++    # Сравниваем все поля импорта явно. Старое ограничение unique_together
++    # не включает цену и прочие поля и пропускает NULL — оно не подходит для дедупликации.
++    def validate_unique(self):
++        pass
++
++
++class Directory:
++    def __init__(self):
++        self.lines = list(ShippingLines.objects.all())
++        self.agents = list(Agents.objects.all())
++        self.ports = list(Ports.objects.all())
++        self.terminals = list(Terminals.objects.select_related('port'))
++        self.currencies = list(Currencies.objects.all())
++        self.terms = list(FreightTerm.objects.all())
++        self.cities = list(Cities.objects.all())
++        self.containers = list(ContainerSizesTypes.objects.all())
++
++    def find(self, objects, value, field, title, optional=False):
++        value = text(value)
++        if not value and optional:
++            return None
++        if not value:
++            raise ValueError(f'{title}: значение обязательно.')
++        matches = [obj for obj in objects if normal(getattr(obj, field)) == normal(value)]
++        if not matches:
++            raise ValueError(f'{title}: «{value}» не найдено в справочнике.')
++        if len(matches) > 1:
++            raise ValueError(f'{title}: «{value}» неоднозначно; уточните справочник.')
++        return matches[0]
++
++    def port(self, value, title):
++        raw = text(value)
++        if not raw:
++            raise ValueError(f'{title}: значение обязательно.')
++        matches = [p for p in self.ports if normal(p.sea_ports) == normal(raw) or normal(str(p)) == normal(raw)]
++        if not matches:
++            raise ValueError(f'{title}: «{raw}» не найден в справочнике портов.')
++        if len(matches) > 1:
++            raise ValueError(f'{title}: «{raw}» неоднозначен; укажите «порт (страна)».')
++        return matches[0]
++
++    def terminal(self, value, pol, pod):
++        raw = text(value)
++        if not raw:
++            return None
++        matches = [t for t in self.terminals if t.port_id in (pol.pk, pod.pk)
++                   and (normal(t.terminal) == normal(raw) or normal(str(t)) == normal(raw))]
++        if not matches:
++            raise ValueError(f'Терминал «{raw}» не найден для POL или POD.')
++        if len(matches) > 1:
++            raise ValueError(f'Терминал «{raw}» неоднозначен; укажите «терминал (порт)».')
++        return matches[0]
++
++    def container(self, size, kind):
++        size, kind = text(size), text(kind)
++        if not size or not kind:
++            raise ValueError('Размер и тип контейнера обязательны.')
++        if normal(kind) in ('coc', 'soc'):
++            raise ValueError('COC/SOC указывается в принадлежности, а не в типе контейнера.')
++        matches = [o for o in self.containers if normal(o.size) == normal(size) and normal(o.type) == normal(kind)]
++        if len(matches) != 1:
++            raise ValueError(f'Контейнер {size}/{kind}: пара размера и типа не найдена или неоднозначна в справочнике.')
++        return matches[0]
++
++
++def workbook_rows(upload):
++    if not upload.name.lower().endswith('.xlsx'):
++        raise ValueError('Допускаются только файлы Excel .xlsx.')
++    if upload.size > MAX_FILE_BYTES:
++        raise ValueError('Размер файла превышает 5 МБ.')
++    payload = upload.read(MAX_FILE_BYTES + 1)
++    if len(payload) > MAX_FILE_BYTES:
++        raise ValueError('Размер файла превышает 5 МБ.')
++    try:
++        with ZipFile(BytesIO(payload)) as archive:
++            if sum(info.file_size for info in archive.infolist()) > MAX_EXPANDED_BYTES:
++                raise ValueError('Содержимое файла Excel превышает допустимый размер.')
++        book = load_workbook(BytesIO(payload), read_only=True, data_only=False, keep_links=False)
++    except Exception as exc:
++        if isinstance(exc, ValueError) and str(exc).startswith('Содержимое файла'):
++            raise
++        raise ValueError('Не удалось прочитать файл .xlsx. Проверьте формат файла.') from exc
++    try:
++        sheet = book.worksheets[0]
++        if sheet.max_column and sheet.max_column > MAX_COLUMNS:
++            raise ValueError(f'В таблице не должно быть более {MAX_COLUMNS} столбцов.')
++        iterator = sheet.iter_rows(max_col=MAX_COLUMNS, values_only=False)
++        try:
++            header = next(iterator)
++        except StopIteration:
++            raise ValueError('Файл пуст.')
++        columns = {}
++        labels = {normal(label): key for key, label, _ in COLUMNS}
++        # Допускаем обычные варианты без дефиса/с дефисом, но не угадываем смысл.
++        labels.update({'drop-off включен': 'drop_off_included', 'город drop-off': 'city'})
++        for index, cell in enumerate(header):
++            key = labels.get(normal(cell.value))
++            if key:
++                if key in columns:
++                    raise ValueError(f'Заголовок «{text(cell.value)}» указан несколько раз.')
++                columns[key] = index
++        missing = [label for key, label, _ in COLUMNS if key not in columns and key != 'terminal']
++        if missing:
++            raise ValueError('Отсутствуют обязательные столбцы: ' + ', '.join(missing))
++        result = []
++        for row_number, row in enumerate(iterator, 2):
++            if row_number > MAX_ROWS + 1:
++                raise ValueError(f'Допускается не более {MAX_ROWS} строк данных.')
++            if not any(cell.value is not None and text(cell.value) for cell in row):
++                continue
++            formulas = [key for key, i in columns.items() if row[i].data_type == 'f']
++            if formulas:
++                result.append((row_number, None, 'Формулы в импортируемых ячейках не поддерживаются; укажите значения.'))
++            else:
++                result.append((row_number, {key: row[i].value for key, i in columns.items()}, None))
++        if not result:
++            raise ValueError('В файле нет строк с данными.')
++        return result
++    except ValueError:
++        raise
++    except Exception as exc:
++        raise ValueError('Ошибка чтения содержимого Excel.') from exc
++    finally:
++        book.close()
++
++
++def prepare_row(row, directories):
++    d = directories
++    line = d.find(d.lines, row.get('shipping_line'), 'lines', 'Линия')
++    agent = d.find([a for a in d.agents if a.line_id == line.pk], row.get('agent'), 'agents', 'Агент линии', optional=True)
++    pol = d.port(row.get('pol'), 'POL')
++    pod = d.port(row.get('pod'), 'POD')
++    terminal = d.terminal(row.get('terminal'), pol, pod)
++    container = d.container(row.get('container_size_text'), row.get('container_type_text'))
++    currency = d.find(d.currencies, row.get('currency'), 'currency', 'Валюта')
++    pol_term = d.find(d.terms, row.get('freight_terms_in_pol'), 'code', 'Условие в POL')
++    pod_term = d.find(d.terms, row.get('freight_terms_in_pod'), 'code', 'Условие в POD')
++    if normal(pol_term.code) not in ('fi', 'li') or normal(pod_term.code) not in ('fo', 'lo'):
++        raise ValueError('Условие в POL должно быть FI или LI, а в POD — FO или LO.')
++    city = d.find(d.cities, row.get('city'), 'name', 'Город drop off', optional=True)
++    included = read_bool(row.get('drop_off_included'))
++    form_data = {
++        'valid_from': read_date(row.get('valid_from'), 'Дата начала действия').isoformat(),
++        'valid_to': read_date(row.get('valid_to'), 'Дата окончания действия').isoformat(),
++        'shipping_line': line.pk, 'agent': agent.pk if agent else '', 'pol': pol.pk, 'pod': pod.pk,
++        'container_size': container.pk, 'container_type': container.pk,
++        'container_ownership': text(row.get('container_ownership')).upper(),
++        'freight_rate': str(read_amount(row.get('freight_rate'))), 'currency': currency.pk,
++        'freight_terms_in_pol': pol_term.pk, 'freight_terms_in_pod': pod_term.pk,
++        'special_rate_note': text(row.get('special_rate_note')), 'comments': text(row.get('comments')),
++        'city': city.pk if city else '', 'drop_off_included': included, 'terminal': terminal.pk if terminal else '',
++    }
++    form = ImportFreightForm(data=form_data)
++    if not form.is_valid():
++        errors = []
++        for field, messages in form.errors.items():
++            label = form.fields[field].label if field in form.fields else 'Запись'
++            errors.extend(f'{label}: {message}' for message in messages)
++        raise ValueError('; '.join(errors))
++    return form.save(commit=False)
++
++
++def duplicate_key(obj):
++    # Сопоставляем фактические значения размера/типа, не произвольные ID справочника.
++    return (obj.valid_from, obj.valid_to, obj.shipping_line_id, obj.agent_id, obj.pol_id, obj.pod_id,
++            normal(obj.container_size.size), normal(obj.container_type.type), normal(obj.container_ownership),
++            obj.freight_rate, obj.currency_id, obj.freight_terms_in_pol_id, obj.freight_terms_in_pod_id,
++            text(obj.special_rate_note), text(obj.comments), obj.drop_off_included, obj.city_id, obj.terminal_id)
++
++
++def existing_duplicate(obj):
++    qs = FreightRates.objects.filter(
++        valid_from=obj.valid_from, valid_to=obj.valid_to, shipping_line_id=obj.shipping_line_id,
++        agent_id=obj.agent_id, pol_id=obj.pol_id, pod_id=obj.pod_id,
++        container_size__size__iexact=obj.container_size.size,
++        container_type__type__iexact=obj.container_type.type,
++        container_ownership__iexact=obj.container_ownership,
++        freight_rate=obj.freight_rate, currency_id=obj.currency_id,
++        freight_terms_in_pol_id=obj.freight_terms_in_pol_id, freight_terms_in_pod_id=obj.freight_terms_in_pod_id,
++        drop_off_included=obj.drop_off_included, city_id=obj.city_id, terminal_id=obj.terminal_id,
++    )
++    for field in ('special_rate_note', 'comments'):
++        value = getattr(obj, field) or ''
++        qs = qs.filter(Q(**{field: value}) | Q(**{field + '__isnull': True})) if not value else qs.filter(**{field: value})
++    return qs.exists()
++
++
++def import_rows(rows):
++    directories = Directory()
++    errors, duplicates, prepared = [], [], []
++    seen = set()
++    with transaction.atomic():
++        for number, row, row_error in rows:
++            if row_error:
++                errors.append((number, row_error))
++                continue
++            try:
++                obj = prepare_row(row, directories)
++                key = duplicate_key(obj)
++                if key in seen or existing_duplicate(obj):
++                    duplicates.append(number)
++                else:
++                    seen.add(key)
++                    prepared.append((number, obj))
++            except (ValueError, ValidationError) as exc:
++                errors.append((number, str(exc)))
++        if errors:
++            return {'errors': errors, 'duplicates': duplicates, 'created': 0}
++        for _, obj in prepared:
++            obj.save()
++    return {'errors': [], 'duplicates': duplicates, 'created': len(prepared)}
+diff --git a/rates/migrations/0007_alter_dropoff_unique_together_and_more.py b/rates/migrations/0007_alter_dropoff_unique_together_and_more.py
+new file mode 100644
+index 0000000..9ab1b8c
+--- /dev/null
++++ b/rates/migrations/0007_alter_dropoff_unique_together_and_more.py
+@@ -0,0 +1,116 @@
++# Generated by Django 5.2.20 on 2026-12-07 19:37
++
++from django.db import migrations, models
++
++
++def check_ownership(apps, schema_editor):
++    """Проверяем старые данные до любых изменений схемы."""
++    alias = schema_editor.connection.alias
++    models_to_check = ('FreightRates', 'LocalCosts', 'DropOff', 'RailTariffImport', 'RailTariffExport')
++    ambiguous = []
++    for model_name in models_to_check:
++        model = apps.get_model('rates', model_name)
++        for row in model.objects.using(alias).select_related('container_size', 'container_type').iterator():
++            old_type = (row.container_type.type or '').strip().upper()
++            physical_type = (row.container_size.type or '').strip().upper()
++            if old_type in ('COC', 'SOC'):
++                if not physical_type or physical_type in ('COC', 'SOC'):
++                    ambiguous.append(f'{model_name} #{row.pk}')
++    if ambiguous:
++        raise RuntimeError(
++            'Не удалось определить физический тип контейнера для записей: '
++            + ', '.join(ambiguous[:30])
++            + '. До миграции укажите физический тип (например DC или HC) в выбранной записи размера. '
++              'Данные не были изменены; при необходимости восстановите резервную копию.'
++        )
++
++
++def split_ownership(apps, schema_editor):
++    """Переносим COC/SOC и используем подтверждённый тип из записи размера."""
++    alias = schema_editor.connection.alias
++    for model_name in ('FreightRates', 'LocalCosts', 'DropOff', 'RailTariffImport', 'RailTariffExport'):
++        model = apps.get_model('rates', model_name)
++        for row in model.objects.using(alias).select_related('container_size', 'container_type').iterator():
++            old_type = (row.container_type.type or '').strip().upper()
++            if old_type in ('COC', 'SOC'):
++                model.objects.using(alias).filter(pk=row.pk).update(
++                    container_type_id=row.container_size_id, container_ownership=old_type
++                )
++
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('rates', '0006_alter_freightrates_unique_together'),
++    ]
++
++    operations = [
++        migrations.RunPython(check_ownership, migrations.RunPython.noop),
++        migrations.AlterUniqueTogether(
++            name='dropoff',
++            unique_together=set(),
++        ),
++        migrations.AlterUniqueTogether(
++            name='freightrates',
++            unique_together=set(),
++        ),
++        migrations.AlterUniqueTogether(
++            name='localcosts',
++            unique_together=set(),
++        ),
++        migrations.AlterUniqueTogether(
++            name='railtariffexport',
++            unique_together=set(),
++        ),
++        migrations.AlterUniqueTogether(
++            name='railtariffimport',
++            unique_together=set(),
++        ),
++        migrations.AddField(
++            model_name='dropoff',
++            name='container_ownership',
++            field=models.CharField(blank=True, default='', max_length=50, verbose_name='Принадлежность контейнера'),
++        ),
++        migrations.AddField(
++            model_name='freightrates',
++            name='container_ownership',
++            field=models.CharField(blank=True, default='', max_length=50, verbose_name='Принадлежность контейнера'),
++        ),
++        migrations.AddField(
++            model_name='localcosts',
++            name='container_ownership',
++            field=models.CharField(blank=True, default='', max_length=50, verbose_name='Принадлежность контейнера'),
++        ),
++        migrations.AddField(
++            model_name='railtariffexport',
++            name='container_ownership',
++            field=models.CharField(blank=True, default='', max_length=50, verbose_name='Принадлежность контейнера'),
++        ),
++        migrations.AddField(
++            model_name='railtariffimport',
++            name='container_ownership',
++            field=models.CharField(blank=True, default='', max_length=50, verbose_name='Принадлежность контейнера'),
++        ),
++        migrations.RunPython(split_ownership),
++        migrations.AlterUniqueTogether(
++            name='dropoff',
++            unique_together={('line', 'city', 'container_size', 'container_type', 'valid_from', 'valid_to', 'container_ownership')},
++        ),
++        migrations.AlterUniqueTogether(
++            name='freightrates',
++            unique_together={('valid_from', 'valid_to', 'shipping_line', 'container_size', 'container_type', 'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal', 'container_ownership')},
++        ),
++        migrations.AlterUniqueTogether(
++            name='localcosts',
++            unique_together={('valid_from', 'valid_to', 'port', 'terminal', 'line', 'agent', 'container_size', 'container_type', 'container_ownership')},
++        ),
++        migrations.AlterUniqueTogether(
++            name='railtariffexport',
++            unique_together={('operator', 'city', 'station', 'port', 'container_size', 'container_type', 'weight_choice', 'valid_from', 'valid_to', 'container_ownership')},
++        ),
++        migrations.AlterUniqueTogether(
++            name='railtariffimport',
++            unique_together={('operator', 'port', 'city', 'station', 'container_size', 'container_type', 'weight_choice', 'valid_from', 'valid_to', 'container_ownership')},
++        ),
++    ]
+diff --git a/rates/templates/rates/freight_excel_import.html b/rates/templates/rates/freight_excel_import.html
+new file mode 100644
+index 0000000..e7558c5
+--- /dev/null
++++ b/rates/templates/rates/freight_excel_import.html
+@@ -0,0 +1,18 @@
++{% extends 'base.html' %}
++{% block title %}Импорт фрахтовых ставок{% endblock %}
++{% block content %}
++<h1>Загрузка фрахтовых ставок из Excel</h1>
++<p>Загрузите файл .xlsx (до 5 МБ и 5000 строк). Используется первый лист. <a href="{% url 'rates:freight_excel_template' %}">Скачать шаблон Excel</a>.</p>
++<p>Все заголовки шаблона, кроме необязательного столбца «Терминал», должны присутствовать. Обязательные значения: даты, линия, POL, POD, размер и тип контейнера, ставка, валюта и условия в POL и POD. Значения агента, терминала, принадлежности, специальной ставки, комментария и полей Drop-off можно оставить пустыми. Терминал можно указать для POL или POD; если он не указан, локальные сборы ищутся по POL. Значения должны существовать в справочниках.</p>
++<p>«Drop off включён»: да/нет или пусто. Если указан город и стоимость не включена, она будет подбираться из базы. Точные повторы пропускаются; при любых ошибках ни одна строка не сохраняется.</p>
++<form method="post" enctype="multipart/form-data" class="mb-4">{% csrf_token %}
++<label for="{{ form.excel_file.id_for_label }}" class="form-label">{{ form.excel_file.label }}</label>{{ form.excel_file }}
++{% if form.excel_file.errors %}<div class="text-danger">{{ form.excel_file.errors }}</div>{% endif %}
++<button type="submit" class="btn btn-primary mt-3">Проверить и загрузить</button>
++<a href="{% url 'rates:freightrate_list' %}" class="btn btn-secondary mt-3">Отмена</a></form>
++{% if result %}
++{% if result.errors %}<div class="alert alert-danger"><strong>Импорт отменён, строки не сохранены.</strong><ul class="mb-0">{% for row, error in result.errors %}<li>Строка {{ row }}: {{ error }}</li>{% endfor %}</ul></div>
++{% else %}<div class="alert alert-success">Добавлено ставок: {{ result.created }}. Пропущено точных повторов: {{ result.duplicates|length }}.</div>{% endif %}
++{% if result.duplicates %}<p>Строки с точными повторами: {% for row in result.duplicates %}{{ row }}{% if not forloop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
++{% endif %}
++{% endblock %}

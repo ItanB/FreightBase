@@ -410,3 +410,41 @@ class ExchangeRateDeleteView(TariffDeleteViewMixin, DeleteView):
     model = ExchangeRate
     list_url = 'rates:exchange_rate_list'
     success_url = reverse_lazy(list_url)
+
+
+from django import forms
+from django.db import IntegrityError
+from django.http import HttpResponse
+from django.shortcuts import render
+from django.views.decorators.http import require_http_methods, require_GET
+
+
+class FreightExcelUploadForm(forms.Form):
+    excel_file = forms.FileField(
+        label='Файл Excel (.xlsx)',
+        widget=forms.ClearableFileInput(attrs={'class': 'form-control', 'accept': '.xlsx'}),
+    )
+
+
+@require_http_methods(['GET', 'POST'])
+def freight_excel_import(request):
+    from .excel_import import import_rows, workbook_rows
+    form = FreightExcelUploadForm(request.POST or None, request.FILES or None)
+    result = None
+    if request.method == 'POST' and form.is_valid():
+        try:
+            rows = workbook_rows(form.cleaned_data['excel_file'])
+            result = import_rows(rows)
+        except ValueError as exc:
+            form.add_error('excel_file', str(exc))
+        except IntegrityError:
+            form.add_error('excel_file', 'Импорт отменён: данные конфликтуют с ограничениями базы или с параллельным изменением. Ни одна строка не сохранена.')
+    return render(request, 'rates/freight_excel_import.html', {'form': form, 'result': result})
+
+
+@require_GET
+def freight_excel_template(request):
+    from .excel_import import template_bytes
+    response = HttpResponse(template_bytes(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = 'attachment; filename="freight_rates_template.xlsx"'
+    return response

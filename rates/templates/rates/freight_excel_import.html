@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block title %}Импорт фрахтовых ставок{% endblock %}
+{% block content %}
+<h1>Загрузка фрахтовых ставок из Excel</h1>
+<p>Загрузите файл .xlsx (до 5 МБ и 5000 строк). Используется первый лист. <a href="{% url 'rates:freight_excel_template' %}">Скачать шаблон Excel</a>.</p>
+<p>Все заголовки шаблона, кроме необязательного столбца «Терминал», должны присутствовать. Обязательные значения: даты, линия, POL, POD, размер и тип контейнера, ставка, валюта и условия в POL и POD. Значения агента, терминала, принадлежности, специальной ставки, комментария и полей Drop-off можно оставить пустыми. Терминал можно указать для POL или POD; если он не указан, локальные сборы ищутся по POL. Значения должны существовать в справочниках.</p>
+<p>«Drop off включён»: да/нет или пусто. Если указан город и стоимость не включена, она будет подбираться из базы. Точные повторы пропускаются; при любых ошибках ни одна строка не сохраняется.</p>
+<form method="post" enctype="multipart/form-data" class="mb-4">{% csrf_token %}
+<label for="{{ form.excel_file.id_for_label }}" class="form-label">{{ form.excel_file.label }}</label>{{ form.excel_file }}
+{% if form.excel_file.errors %}<div class="text-danger">{{ form.excel_file.errors }}</div>{% endif %}
+<button type="submit" class="btn btn-primary mt-3">Проверить и загрузить</button>
+<a href="{% url 'rates:freightrate_list' %}" class="btn btn-secondary mt-3">Отмена</a></form>
+{% if result %}
+{% if result.errors %}<div class="alert alert-danger"><strong>Импорт отменён, строки не сохранены.</strong><ul class="mb-0">{% for row, error in result.errors %}<li>Строка {{ row }}: {{ error }}</li>{% endfor %}</ul></div>
+{% else %}<div class="alert alert-success">Добавлено ставок: {{ result.created }}. Пропущено точных повторов: {{ result.duplicates|length }}.</div>{% endif %}
+{% if result.duplicates %}<p>Строки с точными повторами: {% for row in result.duplicates %}{{ row }}{% if not forloop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+{% endif %}
+{% endblock %}

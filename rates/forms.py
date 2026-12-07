@@ -2,11 +2,19 @@ from django import forms
 from django.core.exceptions import ValidationError
 from .models import FreightRates, Currencies, FreightTerm, Ports, Cities
 
+def restrict_container_choices(form):
+    # COC/SOC — принадлежность, а не физический тип контейнера.
+    from django.db.models import Q
+    for name in ('container_type',):
+        if name in form.fields:
+            form.fields[name].queryset = form.fields[name].queryset.exclude(Q(type__iexact='COC') | Q(type__iexact='SOC'))
+
+
 class FreightRatesForm(forms.ModelForm):
     class Meta:
         model = FreightRates
         fields = [
-            'valid_from', 'valid_to', 'shipping_line', 'agent', 'container_size', 'container_type',
+            'valid_from', 'valid_to', 'shipping_line', 'agent', 'container_size', 'container_type', 'container_ownership',
             'freight_rate', 'currency', 'pol', 'pod', 'freight_terms_in_pol',
             'freight_terms_in_pod', 'terminal', 'city', 'drop_off_included',
             'special_rate_note', 'comments'
@@ -24,11 +32,13 @@ class FreightRatesForm(forms.ModelForm):
             css = ('form-check-input' if isinstance(field.widget, forms.CheckboxInput)
                    else 'form-select' if isinstance(field.widget, forms.Select) else 'form-control')
             field.widget.attrs.setdefault('class', css)
+        restrict_container_choices(self)
         self.fields['agent'].help_text = 'Необязательно. Если не указан, учитываются все подходящие агенты.'
         self.fields['terminal'].help_text = 'Необязательно. Выберите терминал POL или POD; если не указан, используются локальные сборы POL.'
 
     def clean(self):
         cleaned_data = super().clean()
+        cleaned_data['container_ownership'] = (cleaned_data.get('container_ownership') or '').strip().upper()
         valid_from = cleaned_data.get('valid_from')
         valid_to = cleaned_data.get('valid_to')
         if valid_from and valid_to and valid_from > valid_to:
@@ -50,11 +60,14 @@ class TariffForm(forms.ModelForm):
             field.widget.attrs.setdefault(
                 'class', 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'
             )
+        restrict_container_choices(self)
         for name in ('valid_from', 'valid_to'):
             self.fields[name].widget = forms.DateInput(attrs={'type': 'date', 'class': 'form-control'})
 
     def clean(self):
         data = super().clean()
+        if 'container_ownership' in self.fields:
+            data['container_ownership'] = (data.get('container_ownership') or '').strip().upper()
         if data.get('valid_from') and data.get('valid_to') and data['valid_from'] > data['valid_to']:
             self.add_error(None, 'Дата начала не может быть позже даты окончания.')
         return data
@@ -107,7 +120,7 @@ class LocalCostChoiceField(forms.ModelChoiceField):
     def label_from_instance(self, obj):
         return (f"#{obj.pk} | {obj.line.lines} | {obj.port.sea_ports} | "
                 f"{obj.terminal.terminal} | {obj.agent.agents} | "
-                f"{obj.container_size.size}/{obj.container_type.type} | "
+                f"{obj.container_size.size}/{obj.container_type.type}/{obj.container_ownership or '—'} | "
                 f"{obj.valid_from:%d.%m.%Y} – {obj.valid_to:%d.%m.%Y}")
 
 

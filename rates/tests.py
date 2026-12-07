@@ -453,3 +453,137 @@ class FreightCalculationTests(TestCase):
         self.assertTrue(calc['partial'])
         self.assertIn('не относится к POL или POD', ' '.join(calc['warnings']))
         self.assertFalse(any(item['kind'] in ('thc', 'line_charge') for item in calc['items']))
+
+    def excel_upload(self, rows, headers=None):
+        from io import BytesIO
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .excel_import import COLUMNS
+        book = Workbook()
+        sheet = book.active
+        sheet.append(headers or [label for _, label, _ in COLUMNS])
+        for row in rows:
+            sheet.append(row)
+        stream = BytesIO()
+        book.save(stream)
+        return SimpleUploadedFile('rates.xlsx', stream.getvalue(),
+                                  content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+    def excel_row(self, **overrides):
+        from .excel_import import COLUMNS
+        values = {'valid_from': '01.03.2026', 'valid_to': '30.06.2026', 'shipping_line': 'Линия',
+                  'agent': '', 'pol': 'POL', 'pod': 'POD', 'container_size_text': '40',
+                  'container_type_text': 'HC', 'freight_rate': '1000.00', 'currency': 'USD',
+                  'freight_terms_in_pol': 'FI', 'freight_terms_in_pod': 'FO',
+                  'special_rate_note': 'Специальная', 'container_ownership': 'COC', 'comments': 'Импорт',
+                  'drop_off_included': 'нет', 'city': 'Город'}
+        values.update(overrides)
+        return [values.get(key) for key, _, _ in COLUMNS]
+
+    def test_excel_import_and_duplicate_skip_with_calculation(self):
+        from .models import FreightRates
+        LocalCosts.objects.update(container_ownership='COC')
+        DropOff.objects.update(container_ownership='COC')
+        url = reverse('rates:freight_excel_import')
+        row = self.excel_row()
+        response = self.client.post(url, {'excel_file': self.excel_upload([row, row])})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['result']['created'], 1)
+        self.assertEqual(response.context['result']['duplicates'], [3])
+        obj = FreightRates.objects.get(comments='Импорт')
+        self.assertEqual(obj.container_ownership, 'COC')
+        self.assertEqual(obj.calculation['total'], Decimal('1325.00'))
+        response = self.client.post(url, {'excel_file': self.excel_upload([row])})
+        self.assertEqual(response.context['result']['created'], 0)
+        self.assertEqual(response.context['result']['duplicates'], [2])
+        self.assertEqual(FreightRates.objects.filter(comments='Импорт').count(), 1)
+
+    def test_excel_any_invalid_row_means_no_rows_saved(self):
+        from .models import FreightRates
+        count = FreightRates.objects.count()
+        rows = [self.excel_row(), self.excel_row(shipping_line='НЕСУЩЕСТВУЮЩАЯ'),
+                self.excel_row(container_type_text='COC'), self.excel_row(drop_off_included='да', city='')]
+        response = self.client.post(reverse('rates:freight_excel_import'), {'excel_file': self.excel_upload(rows)})
+        result = response.context['result']
+        self.assertEqual(result['created'], 0)
+        self.assertEqual([number for number, _ in result['errors']], [3, 4, 5])
+        self.assertEqual(FreightRates.objects.count(), count)
+        self.assertContains(response, 'Импорт отменён')
+
+    def test_excel_boolean_true_requires_city_and_false_with_city_works(self):
+        from .models import FreightRates
+        rows = [self.excel_row(comments='С городом', drop_off_included='да', city='Город'),
+                self.excel_row(comments='Без города', drop_off_included='', city='')]
+        response = self.client.post(reverse('rates:freight_excel_import'), {'excel_file': self.excel_upload(rows)})
+        self.assertEqual(response.context['result']['created'], 2)
+        self.assertTrue(FreightRates.objects.get(comments='С городом').drop_off_included)
+        self.assertIsNone(FreightRates.objects.get(comments='Без города').city)
+
+    def test_excel_different_imported_field_is_not_duplicate(self):
+        from .models import FreightRates
+        rows = [self.excel_row(comments='Первый'), self.excel_row(comments='Второй')]
+        response = self.client.post(reverse('rates:freight_excel_import'), {'excel_file': self.excel_upload(rows)})
+        self.assertEqual(response.context['result']['created'], 2)
+        self.assertEqual(FreightRates.objects.filter(comments__in=['Первый', 'Второй']).count(), 2)
+
+    def test_excel_invalid_headers_file_and_formulas(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import FreightRates
+        url = reverse('rates:freight_excel_import')
+        count = FreightRates.objects.count()
+        response = self.client.post(url, {'excel_file': self.excel_upload([['x']], headers=['Линия'])})
+        self.assertContains(response, 'Отсутствуют обязательные столбцы')
+        response = self.client.post(url, {'excel_file': SimpleUploadedFile('bad.xlsx', b'garbage')})
+        self.assertContains(response, 'Не удалось прочитать')
+        response = self.client.post(url, {'excel_file': self.excel_upload([self.excel_row(freight_rate='=2+2')])})
+        self.assertIn('Формулы', response.context['result']['errors'][0][1])
+        self.assertEqual(FreightRates.objects.count(), count)
+
+    def test_excel_template_is_downloadable(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        response = self.client.get(reverse('rates:freight_excel_template'))
+        self.assertEqual(response.status_code, 200)
+        book = load_workbook(BytesIO(response.content), read_only=True)
+        headers = [c.value for c in next(book.active.iter_rows())]
+        self.assertIn('POL', headers)
+        self.assertIn('POD', headers)
+        self.assertIn('Принадлежность контейнера', headers)
+        book.close()
+
+    def test_matching_uses_logical_container_values_and_ownership(self):
+        another = ContainerSizesTypes.objects.create(size='40', type='DC')
+        LocalCosts.objects.filter(pk=self.local1.pk).update(container_size=another, container_ownership='COC')
+        LocalCosts.objects.filter(pk=self.local2.pk).delete()
+        DropOff.objects.update(container_ownership='COC')
+        obj = self.fresh()
+        obj.container_ownership = 'COC'
+        calc = obj.calculation
+        self.assertEqual(calc['total'], Decimal('1295.00'))
+        self.assertFalse(calc['partial'])
+        obj = self.fresh()
+        obj.container_ownership = 'SOC'
+        self.assertTrue(obj.calculation['partial'])
+        self.assertFalse(any(item['kind'] == 'thc' for item in obj.calculation['items']))
+
+    def test_excel_can_import_terminal_at_pod(self):
+        from .models import FreightRates
+        port_terminal = Terminals.objects.create(port=self.pod, terminal='ПЛП')
+        response = self.client.post(reverse('rates:freight_excel_import'),
+            {'excel_file': self.excel_upload([self.excel_row(terminal='ПЛП (POD)')])})
+        self.assertEqual(response.context['result']['created'], 1)
+        self.assertEqual(FreightRates.objects.get(comments='Импорт').terminal_id, port_terminal.pk)
+
+    def test_excel_20_dc_coc_and_optional_terminal_header(self):
+        from .excel_import import COLUMNS
+        from .models import FreightRates
+        ContainerSizesTypes.objects.create(size='20', type='DC')
+        row = self.excel_row(container_size_text='20', container_type_text='DC', container_ownership='COC')
+        headers = [label for key, label, _ in COLUMNS if key != 'terminal']
+        terminal_index = [key for key, _, _ in COLUMNS].index('terminal')
+        del row[terminal_index]
+        response = self.client.post(reverse('rates:freight_excel_import'),
+                                    {'excel_file': self.excel_upload([row], headers=headers)})
+        self.assertEqual(response.context['result']['created'], 1)
+        obj = FreightRates.objects.get(comments='Импорт')
+        self.assertEqual((obj.container_size.size, obj.container_type.type, obj.container_ownership), ('20', 'DC', 'COC'))
