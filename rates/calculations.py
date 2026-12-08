@@ -11,7 +11,7 @@ ZERO = Decimal('0')
 CENT = Decimal('0.01')
 
 
-def calculate_freight(freight):
+def calculate_freight(freight, calculation_date=None):
     """Возвращает компоненты и предупреждения; итог с предупреждениями частичный.
 
     Курсы: прямой или обратный курс пары на дату начала ставки, либо последний
@@ -20,7 +20,7 @@ def calculate_freight(freight):
     result = {'items': [], 'warnings': [], 'total': ZERO, 'partial': False, 'conversion_percent': ZERO}
     warnings = result['warnings']
     items = result['items']
-    date = freight.valid_from
+    date = calculation_date or freight.valid_from
     currency = freight.currency
     rates_cache = {}
 

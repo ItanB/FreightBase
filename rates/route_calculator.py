@@ -1,0 +1,143 @@
+"""Подбор маршрутов и расчёт без сохранения в базе."""
+from copy import copy
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+from django import forms
+from django.db.models import Q
+from django.utils import timezone
+
+from .calculations import calculate_freight
+from .models import Cities, Currencies, ExchangeRate, FreightRates, Ports, RailTariffImport
+
+CENT = Decimal('0.01')
+MAX_ROWS = 300
+
+
+class RouteSearchForm(forms.Form):
+    pol = forms.ModelChoiceField(label='Порт отправления (POL)', queryset=Ports.objects.order_by('sea_ports', 'country'), widget=forms.Select(attrs={'class': 'form-select'}))
+    pod = forms.ModelChoiceField(label='Порт назначения (POD)', queryset=Ports.objects.order_by('sea_ports', 'country'), required=False, empty_label='Все порты', widget=forms.Select(attrs={'class': 'form-select'}))
+    city = forms.ModelChoiceField(label='Город назначения', queryset=Cities.objects.order_by('name'), widget=forms.Select(attrs={'class': 'form-select'}))
+    date = forms.DateField(label='Дата расчёта', initial=timezone.localdate, widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}, format='%Y-%m-%d'))
+
+
+def factor(source, target, on_date, cache):
+    """Прямой/обратный курс, наиболее свежий на дату; без неявных кросс-курсов."""
+    if source.pk == target.pk:
+        return Decimal('1')
+    key = (source.pk, target.pk)
+    if key not in cache:
+        rates = list(ExchangeRate.objects.filter(
+            Q(from_currency=source, to_currency=target) | Q(from_currency=target, to_currency=source),
+            effective_date__lte=on_date,
+        ).order_by('-effective_date', '-pk'))
+        if not rates:
+            cache[key] = None
+        else:
+            latest = rates[0].effective_date
+            same_day = [rate for rate in rates if rate.effective_date == latest]
+            chosen = next((rate for rate in same_day if rate.from_currency_id == source.pk), same_day[0])
+            cache[key] = chosen.rate if chosen.from_currency_id == source.pk else Decimal('1') / chosen.rate
+    return cache[key]
+
+
+def money(value):
+    return value.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def row_options(data, key, default_drop, already_included):
+    # GET = defaults; POST contains the current user's choices.
+    if data is None:
+        return {'drop': default_drop or already_included, 'security': False,
+                'auto': '', 'auto_currency': 'RUB', 'errors': []}
+    result = {'drop': already_included or data.get(f'drop_{key}') == '1',
+              'security': data.get(f'security_{key}') == '1',
+              'auto': data.get(f'auto_{key}', '').strip(),
+              'auto_currency': data.get(f'auto_currency_{key}', 'RUB'), 'errors': []}
+    if result['auto_currency'] not in ('USD', 'RUB'):
+        result['errors'].append('Некорректная валюта авто.')
+    raw = result['auto'].replace(' ', '').replace(',', '.')
+    if raw:
+        try:
+            amount = Decimal(raw)
+            if not amount.is_finite() or amount < 0 or amount > Decimal('9999999999.99') or amount.as_tuple().exponent < -2:
+                raise InvalidOperation
+            result['auto_amount'] = amount
+        except InvalidOperation:
+            result['errors'].append('Стоимость авто должна быть неотрицательным числом с максимум двумя знаками после запятой.')
+    else:
+        result['auto_amount'] = None
+    return result
+
+
+def build_routes(search, options=None):
+    pol, pod, city, on_date = search['pol'], search['pod'], search['city'], search['date']
+    freight_qs = FreightRates.objects.filter(
+        pol=pol, valid_from__lte=on_date, valid_to__gte=on_date,
+    ).filter(Q(city__isnull=True) | Q(city=city)).select_related(
+        'pol', 'pod', 'shipping_line', 'agent', 'terminal', 'city', 'container_size',
+        'container_type', 'currency', 'freight_terms_in_pol', 'freight_terms_in_pod'
+    ).order_by('pod__sea_ports', 'shipping_line__lines', 'pk')
+    if pod:
+        freight_qs = freight_qs.filter(pod=pod)
+    rail_qs = RailTariffImport.objects.filter(city=city, valid_from__lte=on_date, valid_to__gte=on_date).select_related(
+        'port', 'operator', 'station', 'container_size', 'container_type', 'rate_currency', 'security_currency'
+    ).order_by('operator__name', 'station__station', 'pk')
+    if pod:
+        rail_qs = rail_qs.filter(port=pod)
+    rails = {}
+    for rail in rail_qs:
+        key = (rail.port_id, rail.container_size.size.strip().casefold(), rail.container_type.type.strip().casefold(), rail.container_ownership.strip().casefold())
+        rails.setdefault(key, []).append(rail)
+    currencies = {c.currency.upper(): c for c in Currencies.objects.filter(currency__in=['USD', 'RUB'])}
+    cache = {}
+    rows = []
+    truncated = False
+    for freight in freight_qs:
+        key = (freight.pod_id, freight.container_size.size.strip().casefold(), freight.container_type.type.strip().casefold(), freight.container_ownership.strip().casefold())
+        matches = rails.get(key, []) or [None]
+        for rail in matches:
+            if len(rows) >= MAX_ROWS:
+                truncated = True
+                break
+            row_key = f'{freight.pk}_{rail.pk if rail else 0}'
+            opts = row_options(options, row_key, bool(rail), freight.drop_off_included)
+            # Work with an in-memory copy; never change/save the underlying rate.
+            calc_freight = copy(freight)
+            if not freight.drop_off_included:
+                calc_freight.city = city if opts['drop'] else None
+            calculation = calculate_freight(calc_freight, calculation_date=on_date)
+            warnings = list(opts['errors']) + list(calculation['warnings'])
+            if not rail:
+                warnings.append('Ж/Д тариф не найден; итог без Ж/Д.')
+            if not opts.get('auto_amount') and not opts.get('auto'):
+                warnings.append('Стоимость авто не указана; итог без авто.')
+            parts = [(calculation['total'], freight.currency, 'Фрахт')]
+            if rail:
+                parts.append((rail.rate, rail.rate_currency, 'Ж/Д'))
+                if opts['security']:
+                    parts.append((rail.security_cost, rail.security_currency, 'Охрана'))
+            if opts.get('auto_amount') is not None and opts['auto_currency'] in currencies:
+                parts.append((opts['auto_amount'], currencies[opts['auto_currency']], 'Авто'))
+            elif opts.get('auto_amount') is not None and opts['auto_currency'] in ('USD', 'RUB'):
+                warnings.append(f"В справочнике нет валюты {opts['auto_currency']} для авто.")
+            totals = {}
+            for code in ('USD', 'RUB'):
+                target = currencies.get(code)
+                if not target:
+                    totals[code] = None
+                    warnings.append(f'В справочнике нет валюты {code}.')
+                    continue
+                total = Decimal('0')
+                for amount, source, description in parts:
+                    multiplier = factor(source, target, on_date, cache)
+                    if multiplier is None:
+                        warnings.append(f'{description}: нет курса {source.currency}/{code} на дату расчёта или ранее; сумма не включена в итог {code}.')
+                    else:
+                        total += amount * multiplier
+                totals[code] = money(total)
+            rows.append({'key': row_key, 'freight': freight, 'rail': rail, 'city': city,
+                         'opts': opts, 'calculation': calculation, 'warnings': list(dict.fromkeys(warnings)),
+                         'total_usd': totals['USD'], 'total_rub': totals['RUB']})
+        if truncated:
+            break
+    return rows, truncated

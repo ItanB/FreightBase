@@ -448,3 +448,70 @@ def freight_excel_template(request):
     response = HttpResponse(template_bytes(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     response['Content-Disposition'] = 'attachment; filename="freight_rates_template.xlsx"'
     return response
+
+
+@require_http_methods(['GET', 'POST'])
+def route_calculator(request):
+    from .route_calculator import RouteSearchForm, build_routes
+    form = RouteSearchForm(request.POST if request.method == 'POST' else request.GET or None)
+    rows, truncated = None, False
+    if form.is_bound and form.is_valid():
+        rows, truncated = build_routes(form.cleaned_data, request.POST if request.method == 'POST' else None)
+        if request.method == 'POST' and request.POST.get('action') == 'export':
+            if any(row['opts']['errors'] for row in rows):
+                form.add_error(None, 'Исправьте ошибки стоимости авто перед выгрузкой.')
+            elif truncated:
+                form.add_error(None, 'Уточните маршрут: количество вариантов превышает допустимый предел для экспорта.')
+            else:
+                return route_calculator_excel(form.cleaned_data, rows)
+    return render(request, 'rates/route_calculator.html', {'form': form, 'rows': rows, 'truncated': truncated})
+
+
+def route_calculator_excel(search, rows):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
+    def safe(value):
+        value = str(value or '')
+        # Excel treats untrusted text starting with these as a formula.
+        return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) else value
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = 'Расчёт маршрутов'
+    headers = ['POL', 'POD', 'Фрахт', 'Валюта фрахта', 'Линия', 'Контейнер', 'Город назначения',
+               'Ставка ЖД', 'Валюта ЖД', 'Оператор', 'Станция', 'Вес', 'Охрана включена',
+               'Стоимость охраны', 'Валюта охраны', 'Drop-off', 'Ставка авто', 'Валюта авто',
+               'Итог USD', 'Итог RUB', 'Статус и предупреждения', 'Дата расчёта']
+    sheet.append(headers)
+    for cell in sheet[1]:
+        cell.font = Font(bold=True, color='FFFFFF')
+        cell.fill = PatternFill('solid', fgColor='1F4E78')
+        cell.alignment = Alignment(wrap_text=True)
+    for row in rows:
+        freight, rail, opt = row['freight'], row['rail'], row['opts']
+        container = f'{freight.container_size.size}/{freight.container_type.type}/{freight.container_ownership or "—"}'
+        values = [safe(freight.pol.sea_ports), safe(freight.pod.sea_ports), row['calculation']['total'],
+                  safe(freight.currency.currency), safe(freight.shipping_line.lines), safe(container), safe(row['city'].name),
+                  rail.rate if rail else None, safe(rail.rate_currency.currency) if rail else '',
+                  safe(rail.operator.name) if rail else '', safe(rail.station.station) if rail else '',
+                  safe(rail.get_weight_choice_display()) if rail else '', 'Да' if opt['security'] and rail else 'Нет',
+                  rail.security_cost if rail and opt['security'] else None,
+                  safe(rail.security_currency.currency) if rail and opt['security'] else '',
+                  'Уже включён' if freight.drop_off_included else ('Да' if opt['drop'] else 'Нет'),
+                  opt.get('auto_amount'), opt['auto_currency'] if opt.get('auto_amount') is not None else '',
+                  row['total_usd'], row['total_rub'], safe('; '.join(row['warnings']) or 'Полный итог'), search['date']]
+        sheet.append(values)
+    sheet.freeze_panes = 'A2'
+    sheet.auto_filter.ref = sheet.dimensions
+    for index in range(1, len(headers) + 1):
+        sheet.column_dimensions[get_column_letter(index)].width = 24 if index != 21 else 60
+    for cell in list(sheet.columns)[-1][1:]:
+        cell.number_format = 'DD.MM.YYYY'
+    out = BytesIO()
+    book.save(out)
+    response = HttpResponse(out.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = 'attachment; filename="route_calculation.xlsx"'
+    return response

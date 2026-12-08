@@ -587,3 +587,185 @@ class FreightCalculationTests(TestCase):
         self.assertEqual(response.context['result']['created'], 1)
         obj = FreightRates.objects.get(comments='Импорт')
         self.assertEqual((obj.container_size.size, obj.container_type.type, obj.container_ownership), ('20', 'DC', 'COC'))
+
+    def make_rail(self, port=None, **kwargs):
+        operator, _ = Operator.objects.get_or_create(name='ЖД оператор')
+        station, _ = RailStations.objects.get_or_create(city=self.city, station='Москва-Товарная')
+        data = dict(operator=operator, port=port or self.pod, city=self.city, station=station,
+                    container_size=self.container, container_type=self.container, weight_choice='up_to_24t',
+                    rate=Decimal('9000.00'), rate_currency=self.rub,
+                    security_cost=Decimal('900.00'), security_currency=self.rub,
+                    valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31))
+        data.update(kwargs)
+        return RailTariffImport.objects.create(**data)
+
+    def route_params(self, **extra):
+        params = dict(pol=self.port.pk, city=self.city.pk, date='2026-03-01')
+        params.update(extra)
+        return params
+
+    def test_route_calculator_variants_and_missing_rail(self):
+        from .models import FreightRates
+        rail = self.make_rail()
+        self.make_rail(weight_choice='over_24t')
+        second_port = Ports.objects.create(country='Россия', sea_ports='Врангель')
+        freight = FreightRates.objects.get(pk=self.freight.pk)
+        freight.pk = None
+        freight.pod = second_port
+        freight.save()
+        url = reverse('rates:route_calculator')
+        response = self.client.get(url, self.route_params())
+        self.assertEqual(response.status_code, 200)
+        rows = response.context['rows']
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(r['rail'] is None for r in rows), 1)
+        self.assertTrue(all(r['opts']['drop'] for r in rows if r['rail']))
+        self.assertFalse(next(r for r in rows if not r['rail'])['opts']['drop'])
+        self.assertContains(response, 'Врангель')
+        self.assertContains(response, 'до 24 т')
+        self.assertContains(response, 'свыше 24 т')
+        self.assertContains(response, 'Ж/Д тариф не найден')
+        response = self.client.get(url, self.route_params(pod=self.pod.pk))
+        self.assertEqual(len(response.context['rows']), 2)
+        self.assertEqual({r['rail'].pk for r in response.context['rows']}, {rail.pk, rail.pk + 1})
+
+    def test_route_calculator_recalculate_row_options_and_export(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        rail = self.make_rail()
+        url = reverse('rates:route_calculator')
+        key = f'{self.freight.pk}_{rail.pk}'
+        params = self.route_params(**{f'drop_{key}': '1', f'security_{key}': '1',
+                                      f'auto_{key}': '900', f'auto_currency_{key}': 'RUB', 'action': 'recalculate'})
+        response = self.client.post(url, params)
+        self.assertEqual(response.status_code, 200)
+        row = response.context['rows'][0]
+        self.assertFalse(row['warnings'], row['warnings'])
+        self.assertEqual(row['calculation']['total'], Decimal('1325.00'))
+        self.assertEqual(row['total_usd'], Decimal('1445.00'))
+        self.assertEqual(row['total_rub'], Decimal('130050.00'))
+        self.assertEqual(self.fresh().city_id, self.city.pk)
+        self.assertContains(response, '1445.00')
+        params['action'] = 'export'
+        response = self.client.post(url, params)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('attachment', response['Content-Disposition'])
+        sheet = load_workbook(BytesIO(response.content), data_only=True).active
+        values = list(sheet.values)
+        rowmap = dict(zip(values[0], values[1]))
+        self.assertEqual(rowmap['Ставка авто'], 900)
+        self.assertEqual(rowmap['Итог USD'], 1445)
+        self.assertEqual(rowmap['Итог RUB'], 130050)
+        self.assertEqual(rowmap['Охрана включена'], 'Да')
+        self.assertEqual(rowmap['Drop-off'], 'Да')
+
+    def test_route_calculator_date_filters_and_mixed_conditions(self):
+        from .models import FreightRates, ExchangeRate
+        rail = self.make_rail()
+        self.assertEqual(len(self.client.get(reverse('rates:route_calculator'), self.route_params(date='2027-01-01')).context['rows']), 0)
+        self.local1.valid_from = date(2026, 4, 1)
+        self.local1.valid_to = date(2026, 12, 31)
+        self.local1.save()
+        self.local2.valid_to = date(2026, 3, 15)
+        self.local2.save()
+        ExchangeRate.objects.create(from_currency=self.usd, to_currency=self.rub,
+                                    effective_date=date(2026, 4, 1), rate=100)
+        key = f'{self.freight.pk}_{rail.pk}'
+        p = self.route_params(date='2026-04-15', **{f'drop_{key}': '1', f'auto_{key}': '0', f'auto_currency_{key}': 'USD'})
+        response = self.client.post(reverse('rates:route_calculator'), p)
+        row = response.context['rows'][0]
+        self.assertEqual(row['calculation']['total'], Decimal('1292.50'))
+        self.assertEqual(row['total_usd'], Decimal('1382.50'))
+        self.assertEqual(row['total_rub'], Decimal('138250.00'))
+
+    def test_route_calculator_city_and_container_filters(self):
+        from .models import FreightRates
+        other_city = Cities.objects.create(name='Другой город')
+        other = FreightRates.objects.get(pk=self.freight.pk)
+        other.pk = None
+        other.city = other_city
+        other.save()
+        self.make_rail(container_ownership='SOC')
+        url = reverse('rates:route_calculator')
+        rows = self.client.get(url, self.route_params()).context['rows']
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]['rail'])
+        self.assertEqual(rows[0]['freight'].pk, self.freight.pk)
+
+    def test_route_calculator_missing_courses_and_invalid_auto_are_explicit(self):
+        rail = self.make_rail()
+        self.exchange.delete()
+        url = reverse('rates:route_calculator')
+        key = f'{self.freight.pk}_{rail.pk}'
+        params = self.route_params(**{f'auto_{key}': '-2', f'auto_currency_{key}': 'USD', 'action': 'export'})
+        response = self.client.post(url, params)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Исправьте ошибки стоимости авто')
+        self.assertContains(response, 'нет курса')
+        self.assertContains(response, 'Частичный итог')
+        params[f'auto_{key}'] = '0'
+        response = self.client.post(url, params)
+        self.assertIn('attachment', response['Content-Disposition'])
+
+    def test_route_calculator_locked_preincluded_dropoff(self):
+        self.freight.drop_off_included = True
+        self.freight.save()
+        self.make_rail()
+        url = reverse('rates:route_calculator')
+        response = self.client.get(url, self.route_params())
+        self.assertTrue(response.context['rows'][0]['opts']['drop'])
+        self.assertContains(response, 'уже включён')
+        self.assertContains(response, 'disabled')
+        response = self.client.post(url, self.route_params(action='recalculate'))
+        self.assertTrue(response.context['rows'][0]['opts']['drop'])
+
+    def test_excel_escape_untrusted_formulas(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        self.port.sea_ports = '=evil()'
+        self.port.save()
+        url = reverse('rates:route_calculator')
+        response = self.client.post(url, self.route_params(action='export'))
+        sheet = load_workbook(BytesIO(response.content), data_only=False).active
+        self.assertEqual(sheet['A2'].value, "'=evil()")
+        self.assertNotEqual(sheet['A2'].data_type, 'f')
+
+    def test_route_multiple_rows_remain_independent(self):
+        rail1 = self.make_rail()
+        rail2 = self.make_rail(weight_choice='over_24t')
+        key1, key2 = f'{self.freight.pk}_{rail1.pk}', f'{self.freight.pk}_{rail2.pk}'
+        data = self.route_params(**{
+            f'drop_{key1}': '1', f'auto_{key1}': '90', f'auto_currency_{key1}': 'RUB',
+            f'auto_{key2}': '100', f'auto_currency_{key2}': 'USD', f'security_{key2}': '1',
+            'action': 'recalculate',
+        })
+        response = self.client.post(reverse('rates:route_calculator'), data)
+        rows = {r['key']: r for r in response.context['rows']}
+        self.assertEqual(rows[key1]['total_usd'], Decimal('1426.00'))
+        self.assertEqual(rows[key2]['total_usd'], Decimal('1530.00'))
+        self.assertTrue(rows[key1]['opts']['drop'])
+        self.assertFalse(rows[key2]['opts']['drop'])
+        self.assertFalse(rows[key1]['opts']['security'])
+        self.assertTrue(rows[key2]['opts']['security'])
+
+    def test_route_missing_dropoff_and_course_are_flagged_in_export(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        rail = self.make_rail()
+        self.drop.delete()
+        key = f'{self.freight.pk}_{rail.pk}'
+        data = self.route_params(**{f'drop_{key}': '1', f'auto_{key}': '0',
+                                    f'auto_currency_{key}': 'USD', 'action': 'export'})
+        response = self.client.post(reverse('rates:route_calculator'), data)
+        values = list(load_workbook(BytesIO(response.content), data_only=True).active.values)
+        row = dict(zip(values[0], values[1]))
+        self.assertIn('Не найдена стоимость Drop-off', row['Статус и предупреждения'])
+
+    def test_route_calculator_invalid_form_input(self):
+        url = reverse('rates:route_calculator')
+        for params in ({'pol': 'nonsense', 'city': self.city.pk, 'date': '2026-03-01'},
+                       {'pol': self.port.pk, 'city': self.city.pk, 'date': '2026-99-99'}):
+            response = self.client.get(url, params)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.context['form'].errors)
+            self.assertIsNone(response.context['rows'])

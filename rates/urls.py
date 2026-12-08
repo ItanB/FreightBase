@@ -1,6 +1,7 @@
 from django.urls import path
 from .views import (
     FreightRatesListView, FreightRatesCreateView, freight_excel_import, freight_excel_template,
+    route_calculator,
     FreightRatesUpdateView, FreightRatesDeleteView,
     DropOffListView, DropOffCreateView, DropOffUpdateView, DropOffDeleteView,
     ExchangeRateListView, ExchangeRateCreateView, ExchangeRateUpdateView, ExchangeRateDeleteView,
@@ -14,6 +15,7 @@ app_name = 'rates'
 
 urlpatterns = [
     path('freight/', FreightRatesListView.as_view(), name='freightrate_list'),
+    path('calculator/', route_calculator, name='route_calculator'),
     path('freight/create/', FreightRatesCreateView.as_view(), name='freightrate_create'),
     path('freight/import/', freight_excel_import, name='freight_excel_import'),
     path('freight/import/template/', freight_excel_template, name='freight_excel_template'),
