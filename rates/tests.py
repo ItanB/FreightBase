@@ -769,3 +769,89 @@ class FreightCalculationTests(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.context['form'].errors)
             self.assertIsNone(response.context['rows'])
+
+    def test_calculator_container_selection_filters_on_size_and_physical_type(self):
+        from .models import FreightRates
+        from .route_calculator import RouteSearchForm
+        pair20 = ContainerSizesTypes.objects.create(size='20', type='DC')
+        size_reference = ContainerSizesTypes.objects.create(size='20', type='HC')
+        legacy = ContainerSizesTypes.objects.create(size='20', type='COC')
+        f = FreightRates.objects.get(pk=self.freight.pk)
+        f.pk = None
+        # Размер и тип в старой модели хранятся разными ссылками.
+        f.container_size = size_reference
+        f.container_type = pair20
+        f.save()
+        url = reverse('rates:route_calculator')
+        response = self.client.get(url, self.route_params(container=pair20.pk))
+        self.assertEqual([row['freight'].pk for row in response.context['rows']], [f.pk])
+        self.assertContains(response, f'name="container" value="{pair20.pk}"')
+        response = self.client.post(url, self.route_params(container=pair20.pk, action='recalculate'))
+        self.assertEqual([row['freight'].pk for row in response.context['rows']], [f.pk])
+        response = self.client.get(url, self.route_params(container=self.container.pk))
+        self.assertEqual([row['freight'].pk for row in response.context['rows']], [self.freight.pk])
+        response = self.client.get(url, self.route_params())
+        self.assertEqual(len(response.context['rows']), 2)
+        self.assertFalse(RouteSearchForm().fields['container'].queryset.filter(pk=legacy.pk).exists())
+
+    def test_calculator_sorts_complete_usd_and_marks_only_best_with_ties(self):
+        first = self.make_rail()
+        second = self.make_rail(weight_choice='over_24t', rate=18000)
+        key1, key2 = f'{self.freight.pk}_{first.pk}', f'{self.freight.pk}_{second.pk}'
+        data = self.route_params(**{f'drop_{key1}': '1', f'auto_{key1}': '100', f'auto_currency_{key1}': 'USD',
+                                    f'drop_{key2}': '1', f'auto_{key2}': '0', f'auto_currency_{key2}': 'USD',
+                                    'action': 'recalculate'})
+        response = self.client.post(reverse('rates:route_calculator'), data)
+        rows = response.context['rows']
+        self.assertEqual(rows[0]['total_usd'], Decimal('1525.00'))
+        self.assertEqual(rows[1]['total_usd'], Decimal('1525.00'))
+        self.assertTrue(rows[0]['is_best'] and rows[1]['is_best'])
+        self.assertContains(response, 'Лучшая цена', count=2)
+        data[f'auto_{key1}'] = '101'
+        response = self.client.post(reverse('rates:route_calculator'), data)
+        rows = response.context['rows']
+        self.assertEqual([r['key'] for r in rows], [key2, key1])
+        self.assertEqual([r['is_best'] for r in rows], [True, False])
+
+    def test_calculator_partial_not_marked_best_or_sorted_before_complete(self):
+        first = self.make_rail()
+        second = self.make_rail(weight_choice='over_24t', rate=100)
+        key1, key2 = f'{self.freight.pk}_{first.pk}', f'{self.freight.pk}_{second.pk}'
+        data = self.route_params(**{f'drop_{key1}': '1', f'auto_{key1}': '100', f'auto_currency_{key1}': 'USD',
+                                    f'drop_{key2}': '1', f'auto_{key2}': '', f'auto_currency_{key2}': 'USD'})
+        response = self.client.post(reverse('rates:route_calculator'), data)
+        rows = response.context['rows']
+        self.assertEqual(rows[0]['key'], key1)
+        self.assertLess(rows[1]['total_usd'], rows[0]['total_usd'])
+        self.assertEqual([r['is_best'] for r in rows], [True, False])
+        response = self.client.get(reverse('rates:route_calculator'), self.route_params())
+        self.assertFalse(any(r['is_best'] for r in response.context['rows']))
+        self.assertNotContains(response, 'Лучшая цена')
+
+    def test_calculator_export_retains_filter_sort_and_green_style(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        first = self.make_rail()
+        second = self.make_rail(weight_choice='over_24t', rate=18000)
+        key1, key2 = f'{self.freight.pk}_{first.pk}', f'{self.freight.pk}_{second.pk}'
+        data = self.route_params(container=self.container.pk, **{
+            f'drop_{key1}': '1', f'auto_{key1}': '1000', f'auto_currency_{key1}': 'USD',
+            f'drop_{key2}': '1', f'auto_{key2}': '0', f'auto_currency_{key2}': 'USD', 'action': 'export'})
+        response = self.client.post(reverse('rates:route_calculator'), data)
+        sheet = load_workbook(BytesIO(response.content)).active
+        headers = {cell.value: cell.column for cell in sheet[1]}
+        self.assertEqual(sheet.cell(2, headers['Вес']).value, 'свыше 24 т')
+        self.assertEqual(sheet['A2'].fill.fgColor.rgb, '00C6EFCE')
+        self.assertNotEqual(sheet['A3'].fill.fgColor.rgb, '00C6EFCE')
+        self.assertLess(sheet.cell(2, headers['Итог USD']).value, sheet.cell(3, headers['Итог USD']).value)
+
+    def test_calculator_truncated_does_not_claim_global_minimum(self):
+        from unittest.mock import patch
+        rail1 = self.make_rail()
+        self.make_rail(weight_choice='over_24t')
+        key = f'{self.freight.pk}_{rail1.pk}'
+        data = self.route_params(**{f'drop_{key}': '1', f'auto_{key}': '0', f'auto_currency_{key}': 'USD'})
+        with patch('rates.route_calculator.MAX_ROWS', 1):
+            response = self.client.post(reverse('rates:route_calculator'), data)
+        self.assertTrue(response.context['truncated'])
+        self.assertFalse(any(row['is_best'] for row in response.context['rows']))

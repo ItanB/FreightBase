@@ -504,6 +504,9 @@ def route_calculator_excel(search, rows):
                   opt.get('auto_amount'), opt['auto_currency'] if opt.get('auto_amount') is not None else '',
                   row['total_usd'], row['total_rub'], safe('; '.join(row['warnings']) or 'Полный итог'), search['date']]
         sheet.append(values)
+        if row['is_best']:
+            for cell in sheet[sheet.max_row]:
+                cell.fill = PatternFill('solid', fgColor='C6EFCE')
     sheet.freeze_panes = 'A2'
     sheet.auto_filter.ref = sheet.dimensions
     for index in range(1, len(headers) + 1):

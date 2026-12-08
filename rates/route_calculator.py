@@ -7,7 +7,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from .calculations import calculate_freight
-from .models import Cities, Currencies, ExchangeRate, FreightRates, Ports, RailTariffImport
+from .models import Cities, ContainerSizesTypes, Currencies, ExchangeRate, FreightRates, Ports, RailTariffImport
 
 CENT = Decimal('0.01')
 MAX_ROWS = 300
@@ -18,6 +18,7 @@ class RouteSearchForm(forms.Form):
     pod = forms.ModelChoiceField(label='Порт назначения (POD)', queryset=Ports.objects.order_by('sea_ports', 'country'), required=False, empty_label='Все порты', widget=forms.Select(attrs={'class': 'form-select'}))
     city = forms.ModelChoiceField(label='Город назначения', queryset=Cities.objects.order_by('name'), widget=forms.Select(attrs={'class': 'form-select'}))
     date = forms.DateField(label='Дата расчёта', initial=timezone.localdate, widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}, format='%Y-%m-%d'))
+    container = forms.ModelChoiceField(label='Размер и тип контейнера', queryset=ContainerSizesTypes.objects.exclude(Q(type__iexact='COC') | Q(type__iexact='SOC')).order_by('size', 'type', 'pk'), required=False, empty_label='Все размеры и типы', widget=forms.Select(attrs={'class': 'form-select'}))
 
 
 def factor(source, target, on_date, cache):
@@ -71,6 +72,7 @@ def row_options(data, key, default_drop, already_included):
 
 def build_routes(search, options=None):
     pol, pod, city, on_date = search['pol'], search['pod'], search['city'], search['date']
+    container = search.get('container')
     freight_qs = FreightRates.objects.filter(
         pol=pol, valid_from__lte=on_date, valid_to__gte=on_date,
     ).filter(Q(city__isnull=True) | Q(city=city)).select_related(
@@ -79,11 +81,15 @@ def build_routes(search, options=None):
     ).order_by('pod__sea_ports', 'shipping_line__lines', 'pk')
     if pod:
         freight_qs = freight_qs.filter(pod=pod)
+    if container:
+        freight_qs = freight_qs.filter(container_size__size__iexact=container.size, container_type__type__iexact=container.type)
     rail_qs = RailTariffImport.objects.filter(city=city, valid_from__lte=on_date, valid_to__gte=on_date).select_related(
         'port', 'operator', 'station', 'container_size', 'container_type', 'rate_currency', 'security_currency'
     ).order_by('operator__name', 'station__station', 'pk')
     if pod:
         rail_qs = rail_qs.filter(port=pod)
+    if container:
+        rail_qs = rail_qs.filter(container_size__size__iexact=container.size, container_type__type__iexact=container.type)
     rails = {}
     for rail in rail_qs:
         key = (rail.port_id, rail.container_size.size.strip().casefold(), rail.container_type.type.strip().casefold(), rail.container_ownership.strip().casefold())
@@ -140,4 +146,13 @@ def build_routes(search, options=None):
                          'total_usd': totals['USD'], 'total_rub': totals['RUB']})
         if truncated:
             break
+    # Частичные итоги не конкурируют с полными: отсутствующие расходы могут
+    # исказить минимум. При усечении выборка не полная — минимум не выделяем.
+    rows.sort(key=lambda row: (bool(row['warnings']), row['total_usd'] is None,
+                               row['total_usd'] if row['total_usd'] is not None else Decimal('0'),
+                               row['freight'].pk, row['rail'].pk if row['rail'] else 0))
+    eligible = [row for row in rows if not row['warnings'] and row['total_usd'] is not None]
+    best = eligible[0]['total_usd'] if eligible and not truncated else None
+    for row in rows:
+        row['is_best'] = best is not None and not row['warnings'] and row['total_usd'] == best
     return rows, truncated

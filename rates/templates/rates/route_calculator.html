@@ -2,21 +2,21 @@
 {% block title %}Калькулятор маршрутов{% endblock %}
 {% block content %}
 <h1 class="mb-3">Калькулятор маршрутов</h1>
-<p class="text-muted">Выберите POL, город и дату. Чтобы посмотреть все маршруты через разные порты назначения, оставьте POD пустым.</p>
+<p class="text-muted">Выберите POL, город, дату и при необходимости размер и тип контейнера. Чтобы посмотреть маршруты через разные порты, оставьте POD пустым.</p>
 <form method="get" class="row g-3 mb-4">
 {% for field in form %}<div class="col-md-3"><label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} *{% endif %}</label>{{ field }}{% if field.errors %}<div class="text-danger">{{ field.errors }}</div>{% endif %}</div>{% endfor %}
 <div class="col-12"><button type="submit" class="btn btn-primary">Найти маршруты</button></div></form>
 {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
 {% if rows != None %}
-{% if truncated %}<div class="alert alert-warning">Показаны первые 300 вариантов. Укажите POD или уточните дату для просмотра и экспорта полного результата.</div>{% endif %}
+{% if truncated %}<div class="alert alert-warning">Показаны первые 300 вариантов. Укажите POD или типоразмер либо уточните дату для просмотра и экспорта полного результата. Минимум в усечённой выборке не выделяется.</div>{% endif %}
 {% if rows %}
-<p class="text-muted">Выберите параметры каждой строки и нажмите «Пересчитать» или «Скачать Excel». Пустая стоимость авто и отсутствие Ж/Д дают частичный итог. Охрана по умолчанию не включена. Курсы — на выбранную дату или последний предыдущий.</p>
+<p class="text-muted">Выберите параметры каждой строки и нажмите «Пересчитать» или «Скачать Excel». Пустая стоимость авто и отсутствие Ж/Д дают частичный итог. Охрана по умолчанию не включена. Курсы — на выбранную дату или последний предыдущий. Сортировка полных итогов — по возрастанию в USD, самый дешёвый выделен зелёным. Частичные итоги идут после полных и не участвуют в выборе минимума.</p>
 <form method="post">{% csrf_token %}
-<input type="hidden" name="pol" value="{{ form.cleaned_data.pol.pk }}"><input type="hidden" name="pod" value="{{ form.cleaned_data.pod.pk|default:'' }}"><input type="hidden" name="city" value="{{ form.cleaned_data.city.pk }}"><input type="hidden" name="date" value="{{ form.cleaned_data.date|date:'Y-m-d' }}">
+<input type="hidden" name="pol" value="{{ form.cleaned_data.pol.pk }}"><input type="hidden" name="pod" value="{{ form.cleaned_data.pod.pk|default:'' }}"><input type="hidden" name="city" value="{{ form.cleaned_data.city.pk }}"><input type="hidden" name="date" value="{{ form.cleaned_data.date|date:'Y-m-d' }}"><input type="hidden" name="container" value="{{ form.cleaned_data.container.pk|default:'' }}">
 <div class="table-responsive"><table class="table table-striped table-hover align-middle">
 <thead class="table-dark"><tr><th>POL</th><th>POD</th><th>Фрахт</th><th>Город назначения</th><th>Ставка Ж/Д</th><th>Ставка авто</th><th>Итог USD</th><th>Итог RUB</th></tr></thead>
-<tbody>{% for row in rows %}<tr>
-<td>{{ row.freight.pol.sea_ports }}</td><td>{{ row.freight.pod.sea_ports }}</td>
+<tbody>{% for row in rows %}<tr{% if row.is_best %} class="table-success"{% endif %}>
+<td>{{ row.freight.pol.sea_ports }}{% if row.is_best %}<br><span class="badge text-bg-success">Лучшая цена</span>{% endif %}</td><td>{{ row.freight.pod.sea_ports }}</td>
 <td><strong>{{ row.calculation.total|floatformat:2 }} {{ row.freight.currency.currency }}</strong><br><small>{{ row.freight.shipping_line.lines }} · {{ row.freight.container_size.size }}/{{ row.freight.container_type.type }}{% if row.freight.container_ownership %} / {{ row.freight.container_ownership }}{% endif %}<br>Фрахт #{{ row.freight.pk }}</small><br>
 <div class="form-check mt-1"><input class="form-check-input" type="checkbox" value="1" name="drop_{{ row.key }}" id="drop_{{ row.key }}" {% if row.opts.drop %}checked{% endif %} {% if row.freight.drop_off_included %}disabled{% endif %}><label class="form-check-label" for="drop_{{ row.key }}">Drop-off{% if row.freight.drop_off_included %} уже включён{% endif %}</label></div></td>
 <td>{{ row.city.name }}</td>
