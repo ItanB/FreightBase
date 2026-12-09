@@ -28,7 +28,7 @@ DEBUG = False
 
 ALLOWED_HOSTS = os.getenv(
     'ALLOWED_HOSTS',
-    'freightbase.layero.app,localhost,127.0.0.1,[::1]'
+    'freightbase.layero.app, freightbase-master.layero.app, localhost,127.0.0.1,[::1]'
 ).split(',')
 
 
