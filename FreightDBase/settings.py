@@ -26,7 +26,10 @@ SECRET_KEY = 'django-insecure-!@-35-r5d$p4q18#$qtty7#cbr9asf=em2-vsl^u6w($#b_qdj
 DEBUG = False
 
 
-ALLOWED_HOSTS = ['freightbase.layero.app', 'localhost', '127.0.0.1']
+ALLOWED_HOSTS = os.getenv(
+    'ALLOWED_HOSTS',
+    'freightbase.layero.app,localhost,127.0.0.1,[::1]'
+).split(',')
 
 
 # Application definition
