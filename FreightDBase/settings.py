@@ -20,17 +20,20 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-!@-35-r5d$p4q18#$qtty7#cbr9asf=em2-vsl^u6w($#b_qdj'
+# SECRET_KEY = 'django-insecure-!@-35-r5d$p4q18#$qtty7#cbr9asf=em2-vsl^u6w($#b_qdj'
+
+SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-!@-35-r5d$p4q18#$qtty7#cbr9asf=em2-vsl^u6w($#b_qdj')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = False
 
 
-ALLOWED_HOSTS = os.getenv(
+ALLOWED_HOSTS = [h.strip() for h in os.getenv(
     'ALLOWED_HOSTS',
-    'freightbase.layero.app, freightbase-master.layero.app, localhost,127.0.0.1,[::1]'
-).split(',')
+    'freightbase.layero.app,freightbase-master.layero.app,localhost,127.0.0.1,[::1]'
+).split(',') if h.strip()]
 
+CSRF_TRUSTED_ORIGINS = ['https://freightbase.layero.app', 'https://freightbase-master.layero.app']
 
 # Application definition
 
@@ -46,6 +49,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -55,6 +59,10 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = 'FreightDBase.urls'
+
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 TEMPLATES = [
     {
