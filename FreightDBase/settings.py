@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from pathlib import Path
 import os
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -20,20 +21,46 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-# SECRET_KEY = 'django-insecure-!@-35-r5d$p4q18#$qtty7#cbr9asf=em2-vsl^u6w($#b_qdj'
-
-SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-!@-35-r5d$p4q18#$qtty7#cbr9asf=em2-vsl^u6w($#b_qdj')
+# В продакшене (Layero) задайте SECRET_KEY через переменную окружения.
+SECRET_KEY = os.getenv(
+    'SECRET_KEY',
+    'django-insecure-!@-35-r5d$p4q18#$qtty7#cbr9asf=em2-vsl^u6w($#b_qdj',
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = False
+# Локально: DEBUG=true (например, export DEBUG=true или в .env)
+# На Layero: не задавайте — по умолчанию False.
+DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 'yes')
 
+# Список разрешённых хостов.
+# Пробелы после запятых обрезаются через strip(), пустые элементы отбрасываются.
+ALLOWED_HOSTS = [
+    h.strip()
+    for h in os.getenv(
+        'ALLOWED_HOSTS',
+        'freightbase.layero.app,freightbase-master.layero.app,localhost,127.0.0.1,[::1]',
+    ).split(',')
+    if h.strip()
+]
 
-ALLOWED_HOSTS = [h.strip() for h in os.getenv(
-    'ALLOWED_HOSTS',
-    'freightbase.layero.app,freightbase-master.layero.app,localhost,127.0.0.1,[::1]'
-).split(',') if h.strip()]
+# Доверенные источники для CSRF.
+# Локально нужны http-адреса, в продакшене — https-домены Layero.
+if DEBUG:
+    CSRF_TRUSTED_ORIGINS = [
+        'http://localhost:8000',
+        'http://127.0.0.1:8000',
+    ]
+else:
+    CSRF_TRUSTED_ORIGINS = [
+        'https://freightbase.layero.app',
+        'https://freightbase-master.layero.app',
+    ]
 
-CSRF_TRUSTED_ORIGINS = ['https://freightbase.layero.app', 'https://freightbase-master.layero.app']
+# Layero (как и большинство PaaS) терминирует SSL на своём прокси
+# и передаёт протокол в X-Forwarded-Proto. Без этой настройки
+# Django считает все запросы небезопасными (request.is_secure() == False).
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 
 # Application definition
 
@@ -59,10 +86,6 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = 'FreightDBase.urls'
-
-STATIC_ROOT = BASE_DIR / 'staticfiles'
-
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 TEMPLATES = [
     {
@@ -128,6 +151,19 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# В Django 5.1+ настройка STATICFILES_STORAGE удалена.
+# Замена — словарь STORAGES (см. release notes Django 4.2 / 5.1).
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+    },
+}
+
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
