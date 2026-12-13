@@ -4,8 +4,8 @@ from django.urls import reverse_lazy
 from django.views.generic import ListView, CreateView, UpdateView, DeleteView, DetailView
 from django.contrib.messages.views import SuccessMessageMixin
 from django.db.models import Q
-from .models import FreightRates, LocalCosts, DropOff, RailTariffImport, RailTariffExport
-from .forms import FreightRatesForm
+from .models import VesselSchedule, FreightRates, LocalCosts, DropOff, RailTariffImport, RailTariffExport
+from .forms import FreightRatesForm, VesselScheduleForm
 
 class FreightRatesListView(ListView):
     model = FreightRates
@@ -213,6 +213,8 @@ class RailTariffListView(FilteredTariffListView):
 
 
 class RailTariffImportListView(RailTariffListView):
+    related_fields = RailTariffListView.related_fields + ('terminal',)
+    search_fields = RailTariffListView.search_fields + ('terminal__terminal',)
     model = RailTariffImport
     template_name = 'rates/railimport_list.html'
 
@@ -240,6 +242,43 @@ class TariffDeleteViewMixin:
         context = super().get_context_data(**kwargs)
         context['list_url'] = self.list_url
         return context
+
+
+class ScheduleListView(FilteredTariffListView):
+    model = VesselSchedule
+    template_name = 'rates/schedule_list.html'
+    related_fields = ('line', 'pol', 'pod')
+    search_fields = ('vessel', 'line__lines', 'pol__sea_ports', 'pod__sea_ports')
+    filter_fields = ('line', 'pol', 'pod')
+    date_lookups = (('date_from', 'etd__gte'), ('date_to', 'etd__lte'))
+    ordering_fields = ('etd', 'pk')
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['lines'] = ShippingLines.objects.order_by('lines')
+        return context
+
+
+class ScheduleFormMixin(TariffFormViewMixin):
+    model = VesselSchedule
+    form_class = VesselScheduleForm
+    list_url = 'rates:schedule_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Судозаход'
+
+
+class ScheduleCreateView(ScheduleFormMixin, CreateView):
+    pass
+
+
+class ScheduleUpdateView(ScheduleFormMixin, UpdateView):
+    pass
+
+
+class ScheduleDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = VesselSchedule
+    list_url = 'rates:schedule_list'
+    success_url = reverse_lazy(list_url)
 
 
 class LocalCostsCreateView(TariffFormViewMixin, CreateView):
@@ -510,7 +549,8 @@ def route_calculator_excel(search, rows):
     headers = ['POL', 'POD', 'Фрахт', 'Валюта фрахта', 'Линия', 'Контейнер', 'Город назначения',
                'Ставка ЖД', 'Валюта ЖД', 'Оператор', 'Станция', 'Вес', 'Охрана включена',
                'Стоимость охраны', 'Валюта охраны', 'Drop-off', 'Ставка авто', 'Валюта авто',
-               'Итог USD', 'Итог RUB', 'Статус и предупреждения', 'Дата расчёта']
+               'Итог USD', 'Итог RUB', 'Статус и предупреждения', 'Дата расчёта',
+               'Терминал POD', 'Выход (ETD)', 'Судно', 'Места', 'Контейнеры', 'Cut-off', 'ETA']
     sheet.append(headers)
     for cell in sheet[1]:
         cell.font = Font(bold=True, color='FFFFFF')
@@ -529,7 +569,19 @@ def route_calculator_excel(search, rows):
                   'Уже включён' if freight.drop_off_included else ('Да' if opt['drop'] else 'Нет'),
                   opt.get('auto_amount'), opt['auto_currency'] if opt.get('auto_amount') is not None else '',
                   row['total_usd'], row['total_rub'], safe('; '.join(row['warnings']) or 'Полный итог'), search['date']]
+        sailings = row['sailings']
+        values.extend([
+            safe(row['arrival'].terminal) if row['arrival'] else '',
+            '\n'.join(s.etd.strftime('%d.%m.%Y') for s in sailings),
+            '\n'.join(safe(s.vessel) for s in sailings),
+            '\n'.join('Да' if s.space_available else 'Нет' for s in sailings),
+            '\n'.join('Да' if s.containers_available else 'Нет' for s in sailings),
+            '\n'.join(s.cut_off.strftime('%d.%m.%Y') for s in sailings),
+            '\n'.join(s.eta.strftime('%d.%m.%Y') for s in sailings),
+        ])
         sheet.append(values)
+        for cell in sheet[sheet.max_row][-6:]:
+            cell.alignment = Alignment(wrap_text=True, vertical='top')
         if row['is_best']:
             for cell in sheet[sheet.max_row]:
                 cell.fill = PatternFill('solid', fgColor='C6EFCE')
@@ -537,7 +589,7 @@ def route_calculator_excel(search, rows):
     sheet.auto_filter.ref = sheet.dimensions
     for index in range(1, len(headers) + 1):
         sheet.column_dimensions[get_column_letter(index)].width = 24 if index != 21 else 60
-    for cell in list(sheet.columns)[-1][1:]:
+    for cell in sheet[get_column_letter(headers.index('Дата расчёта') + 1)][1:]:
         cell.number_format = 'DD.MM.YYYY'
     out = BytesIO()
     book.save(out)

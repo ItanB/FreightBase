@@ -1,6 +1,6 @@
 from django import forms
 from django.core.exceptions import ValidationError
-from .models import FreightRates, Currencies, FreightTerm, Ports, Cities
+from .models import FreightRates, Currencies, FreightTerm, Ports, Cities, VesselSchedule
 
 def restrict_container_choices(form):
     # COC/SOC — принадлежность, а не физический тип контейнера.
@@ -34,7 +34,7 @@ class FreightRatesForm(forms.ModelForm):
             field.widget.attrs.setdefault('class', css)
         restrict_container_choices(self)
         self.fields['agent'].help_text = 'Необязательно. Если не указан, учитываются все подходящие агенты.'
-        self.fields['terminal'].help_text = 'Необязательно. Выберите терминал POL или POD; если не указан, используются локальные сборы POL.'
+        self.fields['terminal'].help_text = 'Необязательно. Выберите терминал POL или POD; если не указан, используются локальные сборы POL. Для подбора Ж/Д укажите терминал POD.'
 
     def clean(self):
         cleaned_data = super().clean()
@@ -151,3 +151,24 @@ class ExchangeRateForm(forms.ModelForm):
                    'to_currency': forms.Select(attrs={'class': 'form-select'}),
                    'effective_date': forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
                    'rate': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.00000001'})}
+
+
+class VesselScheduleForm(forms.ModelForm):
+    class Meta:
+        model = VesselSchedule
+        fields = '__all__'
+        widgets = {
+            name: forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'})
+            for name in ('cut_off', 'etd', 'eta')
+        }
+        error_messages = {'__all__': {'unique_together': 'Такой рейс уже есть в расписании.'}}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name in ('space_available', 'containers_available'):
+            self.fields[name] = forms.TypedChoiceField(
+                label=self.fields[name].label, choices=[('', 'Выберите'), (True, 'Да'), (False, 'Нет')],
+                coerce=lambda value: value == 'True',
+            )
+        for field in self.fields.values():
+            field.widget.attrs['class'] = 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'

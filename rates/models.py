@@ -878,6 +878,11 @@ class RailTariffImport(models.Model):
         verbose_name="Порт отправления",
         related_name='import_rail_tariffs'
     )
+    # Existing rates have no known terminal; forms require one on the next save.
+    terminal = models.ForeignKey(
+        Terminals, on_delete=models.PROTECT, null=True,
+        verbose_name='Терминал отправления', related_name='import_rail_tariffs',
+    )
     city = models.ForeignKey(
         'Cities',
         on_delete=models.PROTECT,
@@ -933,11 +938,16 @@ class RailTariffImport(models.Model):
     valid_from = models.DateField(verbose_name="Дата начала действия")
     valid_to = models.DateField(verbose_name="Дата окончания действия")
 
+    def clean(self):
+        super().clean()
+        if self.terminal_id and self.port_id and self.terminal.port_id != self.port_id:
+            raise ValidationError({'terminal': 'Терминал не относится к порту отправления.'})
+
     class Meta:
         verbose_name = "Ж/Д тариф (импорт)"
         verbose_name_plural = "Ж/Д тарифы (импорт)"
         unique_together = [
-            ['operator', 'port', 'city', 'station', 'container_size', 'container_type',
+            ['operator', 'port', 'terminal', 'city', 'station', 'container_size', 'container_type',
              'weight_choice', 'valid_from', 'valid_to', 'container_ownership']
         ]
         indexes = [
@@ -947,7 +957,7 @@ class RailTariffImport(models.Model):
         ordering = ['operator__name', 'port__sea_ports', 'city__name']
 
     def __str__(self):
-        return (f"{self.operator.name} | {self.port.sea_ports} → {self.city.name} "
+        return (f"{self.operator.name} | {self.terminal or self.port.sea_ports} → {self.city.name} "
                 f"| {self.container_size.size}/{self.container_type.type} | {self.valid_from} - {self.valid_to}")
 
 class RailTariffExport(models.Model):
@@ -1067,3 +1077,39 @@ class ExchangeRate(models.Model):
 
     def __str__(self):
         return f"1 {self.from_currency} = {self.rate} {self.to_currency} ({self.effective_date})"
+
+
+class VesselSchedule(models.Model):
+    line = models.ForeignKey(ShippingLines, on_delete=models.PROTECT, verbose_name='Линия')
+    vessel = models.CharField(max_length=255, verbose_name='Судно')
+    space_available = models.BooleanField('Наличие мест')
+    containers_available = models.BooleanField('Наличие контейнеров')
+    pol = models.ForeignKey(Ports, on_delete=models.PROTECT, related_name='departures', verbose_name='Порт отправления (POL)')
+    cut_off = models.DateField('Дата cut-off')
+    etd = models.DateField('Дата выхода (ETD)')
+    pod = models.ForeignKey(Ports, on_delete=models.PROTECT, related_name='arrivals', verbose_name='Порт назначения (POD)')
+    eta = models.DateField('Дата прихода (ETA)')
+
+    class Meta:
+        verbose_name = 'Судозаход'
+        verbose_name_plural = 'Расписание судозаходов'
+        ordering = ['etd', 'pk']
+        constraints = [
+            models.UniqueConstraint(fields=['line', 'vessel', 'pol', 'pod', 'etd'], name='unique_vessel_departure'),
+            models.CheckConstraint(condition=models.Q(cut_off__lte=models.F('etd')), name='cut_off_before_departure'),
+            models.CheckConstraint(condition=models.Q(etd__lte=models.F('eta')), name='departure_before_arrival'),
+        ]
+        indexes = [models.Index(fields=['pol', 'etd'])]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.cut_off and self.etd and self.cut_off > self.etd:
+            errors['cut_off'] = 'Cut-off не может быть позже выхода судна.'
+        if self.etd and self.eta and self.etd > self.eta:
+            errors['eta'] = 'Приход не может быть раньше выхода судна.'
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self):
+        return f'{self.line} · {self.vessel} · {self.pol} → {self.pod} · {self.etd:%d.%m.%Y}'

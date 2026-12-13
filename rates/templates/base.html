@@ -11,7 +11,7 @@
     {% block extra_css %}{% endblock %}
 </head>
 <body>
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
+    <nav class="navbar navbar-expand-xl navbar-dark bg-dark mb-4">
         <div class="container-fluid">
             <a class="navbar-brand" href="{% url 'rates:freightrate_list' %}">Логистика</a>
             {% if user.is_authenticated %}
@@ -22,6 +22,7 @@
                 <ul class="navbar-nav me-auto">
                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:freightrate_list' %}">Фрахт</a></li>
                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:route_calculator' %}">Калькулятор</a></li>
+                    <li class="nav-item"><a class="nav-link" href="{% url 'rates:schedule_list' %}">Расписание</a></li>
                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:localcosts_list' %}">Локальные сборы</a></li>
                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:dropoff_list' %}">Drop-off</a></li>
                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:exchange_rate_list' %}">Курсы валют</a></li>

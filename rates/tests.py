@@ -8,7 +8,7 @@ from django.urls import reverse
 from .models import (
     Agents, Cities, ContainerSizesTypes, Currencies, DropOff, LocalCostLineCharge,
     LocalCosts, Operator, Ports, RailStations, RailTariffExport,
-    RailTariffImport, ShippingLines, Terminals,
+    RailTariffImport, ShippingLines, Terminals, VesselSchedule,
 )
 
 
@@ -39,7 +39,7 @@ class AccessTests(TestCase):
         self.client.force_login(reader)
         urls = [reverse('rates:freight_excel_import'), reverse('rates:freight_excel_template'),
                 reverse('admin:rates_freightrates_add')]
-        for kind in ('freightrate', 'railimport', 'railexport', 'localcosts', 'linecharge', 'exchange_rate', 'dropoff'):
+        for kind in ('freightrate', 'railimport', 'railexport', 'localcosts', 'linecharge', 'exchange_rate', 'dropoff', 'schedule'):
             urls.append(reverse(f'rates:{kind}_create'))
             for action in ('update', 'delete'):
                 urls.append(reverse(f'rates:{kind}_{action}', args=[1]))
@@ -82,7 +82,7 @@ class TariffPagesTests(LogistTestCase):
                     weight_choice='up_to_24t', rate=Decimal('500.00'), rate_currency=cls.usd,
                     security_cost=Decimal('25.00'), security_currency=cls.rub,
                     valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31))
-        cls.rail_import = RailTariffImport.objects.create(**data)
+        cls.rail_import = RailTariffImport.objects.create(terminal=cls.terminal, **data)
         cls.rail_export = RailTariffExport.objects.create(**data)
 
     def test_commerce_reads_tariffs_without_edit_links(self):
@@ -671,9 +671,17 @@ class FreightCalculationTests(LogistTestCase):
         self.assertEqual((obj.container_size.size, obj.container_type.type, obj.container_ownership), ('20', 'DC', 'COC'))
 
     def make_rail(self, port=None, **kwargs):
+        terminal, _ = Terminals.objects.get_or_create(port=self.pod, terminal='Причал А')
+        if not self.freight.terminal_id:
+            self.freight.terminal = terminal
+            self.freight.save()
+            for cost in (self.local1, self.local2):
+                cost.port = self.pod
+                cost.terminal = terminal
+                cost.save()
         operator, _ = Operator.objects.get_or_create(name='ЖД оператор')
         station, _ = RailStations.objects.get_or_create(city=self.city, station='Москва-Товарная')
-        data = dict(operator=operator, port=port or self.pod, city=self.city, station=station,
+        data = dict(operator=operator, port=port or self.pod, terminal=terminal, city=self.city, station=station,
                     container_size=self.container, container_type=self.container, weight_choice='up_to_24t',
                     rate=Decimal('9000.00'), rate_currency=self.rub,
                     security_cost=Decimal('900.00'), security_currency=self.rub,
@@ -685,6 +693,92 @@ class FreightCalculationTests(LogistTestCase):
         params = dict(pol=self.port.pk, city=self.city.pk, date='2026-03-01')
         params.update(extra)
         return params
+
+    def test_schedule_crud_validation_and_permissions(self):
+        listing = reverse('rates:schedule_list')
+        create = reverse('rates:schedule_create')
+        data = dict(line=self.line.pk, vessel='Восток', pol=self.port.pk, pod=self.pod.pk,
+                    cut_off='2026-03-03', etd='2026-03-05', eta='2026-03-16',
+                    space_available='True', containers_available='False')
+        invalid = self.client.post(create, dict(data, cut_off='2026-03-06', eta='2026-03-04'))
+        self.assertContains(invalid, 'Cut-off не может быть позже')
+        self.assertContains(invalid, 'Приход не может быть раньше')
+        self.assertFalse(VesselSchedule.objects.exists())
+        self.assertRedirects(self.client.post(create, data), listing)
+        sailing = VesselSchedule.objects.get()
+        self.assertTrue(sailing.space_available)
+        self.assertFalse(sailing.containers_available)
+        self.assertContains(self.client.post(create, data), 'Такой рейс уже есть')
+        self.assertContains(self.client.get(listing, {'q': 'Восток'}), '05.03.2026')
+        self.assertContains(self.client.get(listing, {'date_from': '2026-03-06'}), 'Нет записей')
+        update = reverse('rates:schedule_update', args=[sailing.pk])
+        delete = reverse('rates:schedule_delete', args=[sailing.pk])
+        self.assertContains(self.client.get(update), 'value="False" selected')
+        self.assertRedirects(self.client.post(update, dict(data, vessel='Запад')), listing)
+        reader = User.objects.create_user('reader')
+        reader.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(reader)
+        self.assertNotContains(self.client.get(listing), update)
+        detail = self.client.get(reverse('rates:schedule_detail', args=[sailing.pk]))
+        self.assertContains(detail, 'Запад')
+        self.assertEqual(self.client.post(delete).status_code, 403)
+        self.client.force_login(User.objects.get(username='editor'))
+        self.assertRedirects(self.client.post(delete), listing)
+        self.assertFalse(VesselSchedule.objects.exists())
+
+    def test_rail_requires_exact_arrival_terminal(self):
+        rail = self.make_rail()
+        other = Terminals.objects.create(port=self.pod, terminal='Причал Б')
+        self.make_rail(terminal=other, rate=1)
+        self.make_rail(terminal=None, rate=2)
+        url = reverse('rates:route_calculator')
+        response = self.client.get(url, self.route_params())
+        self.assertEqual([r['rail'] for r in response.context['rows']], [rail])
+        self.assertContains(response, 'Причал А')
+        rail.delete()
+        self.assertIsNone(self.client.get(url, self.route_params()).context['rows'][0]['rail'])
+        for terminal in (None, self.terminal1):
+            self.freight.terminal = terminal
+            self.freight.save()
+            response = self.client.post(url, self.route_params(action='recalculate'))
+            self.assertIsNone(response.context['rows'][0]['rail'])
+            self.assertContains(response, 'не указан терминал прихода')
+
+    def test_rail_form_rejects_wrong_port(self):
+        rail = self.make_rail()
+        data = {field.name: getattr(rail, field.attname) for field in rail._meta.fields if not field.primary_key}
+        data['terminal'] = self.terminal1.pk
+        response = self.client.post(reverse('rates:railimport_update', args=[rail.pk]), data)
+        self.assertContains(response, 'Терминал не относится к порту отправления')
+        rail.refresh_from_db()
+        self.assertEqual(rail.terminal, self.freight.terminal)
+
+    def test_sailings_grouped_by_route_and_date_in_calculator_and_export(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        data = dict(line=self.line, pol=self.port, pod=self.pod, cut_off=date(2026, 2, 23),
+                    etd=date(2026, 3, 1), eta=date(2026, 7, 20), space_available=True,
+                    containers_available=False)
+        later = VesselSchedule.objects.create(vessel='Б', **dict(data, etd=date(2026, 6, 30),
+                                                                  space_available=False, containers_available=True))
+        first = VesselSchedule.objects.create(vessel='А', **data)
+        for i, changes in enumerate([{'line': ShippingLines.objects.create(lines='Другая')},
+                                     {'pol': self.pod}, {'pod': self.port},
+                                     {'etd': date(2026, 2, 28)}, {'etd': date(2026, 7, 1)}]):
+            VesselSchedule.objects.create(vessel=str(i), **dict(data, **changes))
+        url = reverse('rates:route_calculator')
+        response = self.client.get(url, self.route_params())
+        self.assertEqual(len(response.context['rows']), 1)
+        self.assertEqual(response.context['rows'][0]['sailings'], [first, later])
+        self.assertContains(response, '01.03.2026 · А')
+        self.assertContains(response, 'Cut-off прошёл')
+        export = self.client.post(url, self.route_params(action='export'))
+        headers, values = list(load_workbook(BytesIO(export.content)).active.values)
+        result = dict(zip(headers, values))
+        self.assertEqual(result['Судно'], 'А\nБ')
+        self.assertEqual(result['Места'], 'Да\nНет')
+        self.assertEqual(result['Контейнеры'], 'Нет\nДа')
+        self.assertEqual(result['Выход (ETD)'], '01.03.2026\n30.06.2026')
 
     def test_route_calculator_variants_and_missing_rail(self):
         from .models import FreightRates

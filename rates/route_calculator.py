@@ -7,7 +7,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from .calculations import calculate_freight
-from .models import Cities, ContainerSizesTypes, Currencies, ExchangeRate, FreightRates, Ports, RailTariffImport
+from .models import Cities, ContainerSizesTypes, Currencies, ExchangeRate, FreightRates, Ports, RailTariffImport, VesselSchedule
 
 CENT = Decimal('0.01')
 MAX_ROWS = 300
@@ -70,6 +70,12 @@ def row_options(data, key, default_drop, already_included):
     return result
 
 
+def container_key(rate):
+    return tuple(value.strip().casefold() for value in (
+        rate.container_size.size, rate.container_type.type, rate.container_ownership,
+    ))
+
+
 def build_routes(search, options=None):
     pol, pod, city, on_date = search['pol'], search['pod'], search['city'], search['date']
     container = search.get('container')
@@ -90,16 +96,27 @@ def build_routes(search, options=None):
         rail_qs = rail_qs.filter(port=pod)
     if container:
         rail_qs = rail_qs.filter(container_size__size__iexact=container.size, container_type__type__iexact=container.type)
+    departures = VesselSchedule.objects.filter(pol=pol, etd__gte=on_date)
+    if pod:
+        departures = departures.filter(pod=pod)
+    schedules = {}
+    for departure in departures:
+        schedules.setdefault((departure.line_id, departure.pod_id), []).append(departure)
+
     rails = {}
-    for rail in rail_qs:
-        key = (rail.port_id, rail.container_size.size.strip().casefold(), rail.container_type.type.strip().casefold(), rail.container_ownership.strip().casefold())
+    for rail in rail_qs.filter(terminal__isnull=False):
+        key = (rail.port_id, rail.terminal_id, container_key(rail))
         rails.setdefault(key, []).append(rail)
     currencies = {c.currency.upper(): c for c in Currencies.objects.filter(currency__in=['USD', 'RUB'])}
     cache = {}
     rows = []
     truncated = False
     for freight in freight_qs:
-        key = (freight.pod_id, freight.container_size.size.strip().casefold(), freight.container_type.type.strip().casefold(), freight.container_ownership.strip().casefold())
+        # A terminal at POL only affects local charges, not the rail connection at POD.
+        arrival = freight.terminal if freight.terminal_id and freight.terminal.port_id == freight.pod_id else None
+        key = (freight.pod_id, arrival.pk if arrival else None, container_key(freight))
+        sailings = [s for s in schedules.get((freight.shipping_line_id, freight.pod_id), ())
+                    if s.etd <= freight.valid_to]
         matches = rails.get(key, []) or [None]
         for rail in matches:
             if len(rows) >= MAX_ROWS:
@@ -114,7 +131,8 @@ def build_routes(search, options=None):
             calculation = calculate_freight(calc_freight, calculation_date=on_date)
             warnings = list(opts['errors']) + list(calculation['warnings'])
             if not rail:
-                warnings.append('Ж/Д тариф не найден; итог без Ж/Д.')
+                reason = f'для терминала {arrival.terminal}' if arrival else 'не указан терминал прихода в POD'
+                warnings.append(f'Ж/Д тариф не найден: {reason}; итог без Ж/Д.')
             if not opts.get('auto_amount') and not opts.get('auto'):
                 warnings.append('Стоимость авто не указана; итог без авто.')
             parts = [(calculation['total'], freight.currency, 'Фрахт')]
@@ -142,6 +160,7 @@ def build_routes(search, options=None):
                         total += amount * multiplier
                 totals[code] = money(total)
             rows.append({'key': row_key, 'freight': freight, 'rail': rail, 'city': city,
+                         'arrival': arrival, 'sailings': sailings,
                          'opts': opts, 'calculation': calculation, 'warnings': list(dict.fromkeys(warnings)),
                          'total_usd': totals['USD'], 'total_rub': totals['RUB']})
         if truncated:

@@ -4,6 +4,7 @@ from django.urls import path
 from .views import (
     FreightRatesListView, FreightRatesCreateView, freight_excel_import, freight_excel_template,
     route_calculator, RateDetailView,
+    ScheduleListView, ScheduleCreateView, ScheduleUpdateView, ScheduleDeleteView,
     FreightRatesUpdateView, FreightRatesDeleteView,
     DropOffListView, DropOffCreateView, DropOffUpdateView, DropOffDeleteView,
     ExchangeRateListView, ExchangeRateCreateView, ExchangeRateUpdateView, ExchangeRateDeleteView,
@@ -18,6 +19,12 @@ app_name = 'rates'
 urlpatterns = [
     path('', FreightRatesListView.as_view(), name='home'),
     path('freight/', FreightRatesListView.as_view(), name='freightrate_list'),
+    path('schedule/', ScheduleListView.as_view(), name='schedule_list'),
+    path('schedule/create/', ScheduleCreateView.as_view(), name='schedule_create'),
+    path('schedule/<int:pk>/', RateDetailView.as_view(
+        model=models.VesselSchedule, list_url='rates:schedule_list'), name='schedule_detail'),
+    path('schedule/<int:pk>/edit/', ScheduleUpdateView.as_view(), name='schedule_update'),
+    path('schedule/<int:pk>/delete/', ScheduleDeleteView.as_view(), name='schedule_delete'),
     path('calculator/', route_calculator, name='route_calculator'),
     path('freight/create/', FreightRatesCreateView.as_view(), name='freightrate_create'),
     path('freight/import/', freight_excel_import, name='freight_excel_import'),
