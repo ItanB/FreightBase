@@ -3,7 +3,12 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h1>Локальные сборы</h1>
-    {% if request.can_edit %}<a href="{% url 'rates:localcosts_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сборы</a>{% endif %}
+    {% if request.can_edit %}
+  <div class="d-flex gap-2 flex-wrap">
+    <a href="{% url 'rates:localcosts_excel_import' %}" class="btn btn-outline-primary"><i class="fas fa-file-excel"></i> Загрузить Excel</a>
+    <a href="{% url 'rates:localcosts_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сборы</a>
+  </div>
+  {% endif %}
 </div>
 <form method="get" class="row g-2 mb-4">
     <div class="col-md-3"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ filter_params.q }}"></div>

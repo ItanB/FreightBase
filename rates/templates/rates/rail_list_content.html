@@ -1,4 +1,9 @@
-<div class="d-flex justify-content-between align-items-center mb-3"><h1>{{ title }}</h1>{% if request.can_edit %}<a href="{% url create_url %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить тариф</a>{% endif %}</div>
+<div class="d-flex justify-content-between align-items-center mb-3"><h1>{{ title }}</h1>{% if request.can_edit %}
+  <div class="d-flex gap-2 flex-wrap">
+    <a href="{% url import_url %}" class="btn btn-outline-primary"><i class="fas fa-file-excel"></i> Загрузить Excel</a>
+    <a href="{% url create_url %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить тариф</a>
+  </div>
+  {% endif %}</div>
 <form method="get" class="row g-2 mb-4">
     <div class="col-md-3"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ filter_params.q }}"></div>
     <div class="col-md-2"><select name="operator" class="form-select"><option value="">Все операторы</option>{% for operator in operators %}<option value="{{ operator.id }}" {% if filter_params.operator == operator.id|stringformat:'s' %}selected{% endif %}>{{ operator.name }}</option>{% endfor %}</select></div>

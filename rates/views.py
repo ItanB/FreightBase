@@ -484,7 +484,7 @@ from django.shortcuts import render
 from django.views.decorators.http import require_http_methods, require_GET
 
 
-class FreightExcelUploadForm(forms.Form):
+class ExcelUploadForm(forms.Form):
     excel_file = forms.FileField(
         label='Файл Excel (.xlsx)',
         widget=forms.ClearableFileInput(attrs={'class': 'form-control', 'accept': '.xlsx'}),
@@ -492,26 +492,42 @@ class FreightExcelUploadForm(forms.Form):
 
 
 @require_http_methods(['GET', 'POST'])
-def freight_excel_import(request):
+def excel_import(request, kind='freight'):
     from .excel_import import import_rows, workbook_rows
-    form = FreightExcelUploadForm(request.POST or None, request.FILES or None)
+    from .tariff_excel import SPECS, import_tariffs
+
+    spec = SPECS[kind] if kind != 'freight' else None
+    form = ExcelUploadForm(request.POST, request.FILES) if request.method == 'POST' else ExcelUploadForm()
     result = None
     if request.method == 'POST' and form.is_valid():
         try:
-            rows = workbook_rows(form.cleaned_data['excel_file'])
-            result = import_rows(rows)
+            rows = workbook_rows(form.cleaned_data['excel_file'], spec.columns if spec else None)
+            result = import_tariffs(rows, spec) if spec else import_rows(rows)
         except ValueError as exc:
             form.add_error('excel_file', str(exc))
         except IntegrityError:
             form.add_error('excel_file', 'Импорт отменён: данные конфликтуют с ограничениями базы или с параллельным изменением. Ни одна строка не сохранена.')
-    return render(request, 'rates/freight_excel_import.html', {'form': form, 'result': result})
+    return render(request, 'rates/freight_excel_import.html', {
+        'form': form, 'result': result, 'spec': spec,
+        'template_url': f'rates:{kind}_excel_template',
+        'list_url': f'rates:{kind}_list' if spec else 'rates:freightrate_list',
+    })
 
 
 @require_GET
-def freight_excel_template(request):
+def excel_template(request, kind='freight'):
     from .excel_import import template_bytes
-    response = HttpResponse(template_bytes(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    response['Content-Disposition'] = 'attachment; filename="freight_rates_template.xlsx"'
+    from .tariff_excel import SPECS
+
+    if kind == 'freight':
+        content = template_bytes()
+        filename = 'freight_rates_template.xlsx'
+    else:
+        spec = SPECS[kind]
+        content = template_bytes(spec.columns, spec.title)
+        filename = f'{kind}_template.xlsx'
+    response = HttpResponse(content, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
     return response
 
 

@@ -1,4 +1,4 @@
-"""Импорт фрахтовых ставок из .xlsx без изменения справочников."""
+"""Чтение шаблонов и импорт фрахтовых ставок из .xlsx без изменения справочников."""
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -54,13 +54,13 @@ def text(value):
     return str(value).strip()
 
 
-def template_bytes():
+def template_bytes(columns=COLUMNS, title='Ставки'):
     book = Workbook()
     sheet = book.active
-    sheet.title = 'Ставки'
-    sheet.append([title for _, title, _ in COLUMNS])
+    sheet.title = title.replace('/', '')
+    sheet.append([title for _, title, _ in columns])
     sheet.freeze_panes = 'A2'
-    for i, (_, title, required) in enumerate(COLUMNS, 1):
+    for i, (_, title, required) in enumerate(columns, 1):
         cell = sheet.cell(1, i)
         cell.font = Font(bold=True, color='FFFFFF')
         cell.fill = PatternFill('solid', fgColor='1F4E78' if required else '54708F')
@@ -84,27 +84,27 @@ def read_date(value, title):
     raise ValueError(f'{title}: укажите дату в формате ДД.ММ.ГГГГ или ГГГГ-ММ-ДД.')
 
 
-def read_bool(value):
+def read_bool(value, title='Drop off включён'):
     if value is None or text(value) == '':
         return False
     if isinstance(value, bool):
         return value
-    v = normal(value)
+    v = normal(text(value))
     if v in ('да', 'yes', 'true', '1', '1.0'):
         return True
     if v in ('нет', 'no', 'false', '0', '0.0'):
         return False
-    raise ValueError('Drop off включён: укажите «да», «нет» или оставьте пустым.')
+    raise ValueError(f'{title}: укажите «да» или «нет».')
 
 
-def read_amount(value):
+def read_amount(value, title='Ставка фрахта'):
     try:
         amount = Decimal(text(value).replace(' ', '').replace('\u00a0', '').replace(',', '.'))
         if not amount.is_finite() or amount < 0:
             raise InvalidOperation
         return amount
     except (InvalidOperation, ValueError):
-        raise ValueError('Ставка фрахта: укажите неотрицательное число без валюты.')
+        raise ValueError(f'{title}: укажите неотрицательное число без валюты.')
 
 
 class ImportFreightForm(FreightRatesForm):
@@ -149,14 +149,16 @@ class Directory:
             raise ValueError(f'{title}: «{raw}» неоднозначен; укажите «порт (страна)».')
         return matches[0]
 
-    def terminal(self, value, pol, pod):
+    def terminal(self, value, pol, pod=None):
         raw = text(value)
         if not raw:
             return None
-        matches = [t for t in self.terminals if t.port_id in (pol.pk, pod.pk)
+        ports = (pol.pk, pod.pk) if pod else (pol.pk,)
+        matches = [t for t in self.terminals if t.port_id in ports
                    and (normal(t.terminal) == normal(raw) or normal(str(t)) == normal(raw))]
         if not matches:
-            raise ValueError(f'Терминал «{raw}» не найден для POL или POD.')
+            where = 'POL или POD' if pod else f'порта {pol}'
+            raise ValueError(f'Терминал «{raw}» не найден для {where}.')
         if len(matches) > 1:
             raise ValueError(f'Терминал «{raw}» неоднозначен; укажите «терминал (порт)».')
         return matches[0]
@@ -173,7 +175,7 @@ class Directory:
         return matches[0]
 
 
-def workbook_rows(upload):
+def workbook_rows(upload, schema=None):
     if not upload.name.lower().endswith('.xlsx'):
         raise ValueError('Допускаются только файлы Excel .xlsx.')
     if upload.size > MAX_FILE_BYTES:
@@ -200,16 +202,20 @@ def workbook_rows(upload):
         except StopIteration:
             raise ValueError('Файл пуст.')
         columns = {}
-        labels = {normal(label): key for key, label, _ in COLUMNS}
+        definitions = schema if schema is not None else COLUMNS
+        labels = {normal(label): key for key, label, _ in definitions}
         # Допускаем обычные варианты без дефиса/с дефисом, но не угадываем смысл.
-        labels.update({'drop-off включен': 'drop_off_included', 'город drop-off': 'city'})
+        if schema is None:
+            labels.update({'drop-off включен': 'drop_off_included', 'город drop-off': 'city'})
         for index, cell in enumerate(header):
             key = labels.get(normal(cell.value))
             if key:
                 if key in columns:
                     raise ValueError(f'Заголовок «{text(cell.value)}» указан несколько раз.')
                 columns[key] = index
-        missing = [label for key, label, _ in COLUMNS if key not in columns and key != 'terminal']
+        # Freight historically requires headers even for optional values except terminal.
+        missing = [label for key, label, required in definitions if key not in columns
+                   and (key != 'terminal' if schema is None else required)]
         if missing:
             raise ValueError('Отсутствуют обязательные столбцы: ' + ', '.join(missing))
         result = []
@@ -217,6 +223,9 @@ def workbook_rows(upload):
             if row_number > MAX_ROWS + 1:
                 raise ValueError(f'Допускается не более {MAX_ROWS} строк данных.')
             if not any(cell.value is not None and text(cell.value) for cell in row):
+                continue
+            if any(row[i].data_type == 'e' for i in columns.values()):
+                result.append((row_number, None, 'Исправьте ошибку Excel в ячейке.'))
                 continue
             formulas = [key for key, i in columns.items() if row[i].data_type == 'f']
             if formulas:

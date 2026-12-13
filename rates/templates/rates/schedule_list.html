@@ -3,7 +3,12 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
   <h1>Расписание судозаходов</h1>
-  {% if request.can_edit %}<a href="{% url 'rates:schedule_create' %}" class="btn btn-primary">+ Добавить судозаход</a>{% endif %}
+  {% if request.can_edit %}
+  <div class="d-flex gap-2 flex-wrap">
+    <a href="{% url 'rates:schedule_excel_import' %}" class="btn btn-outline-primary"><i class="fas fa-file-excel"></i> Загрузить Excel</a>
+    <a href="{% url 'rates:schedule_create' %}" class="btn btn-primary">+ Добавить судозаход</a>
+  </div>
+  {% endif %}
 </div>
 <form method="get" class="row g-2 align-items-end mb-4">
   <div class="col-md-3"><label for="q" class="form-label">Поиск</label><input id="q" class="form-control" name="q" placeholder="Судно, линия или порт" value="{{ filter_params.q }}"></div>
