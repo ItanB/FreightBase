@@ -1,0 +1,672 @@
+diff --git a/FreightDBase/settings.py b/FreightDBase/settings.py
+index d476718..34c420c 100644
+--- a/FreightDBase/settings.py
++++ b/FreightDBase/settings.py
+@@ -81,6 +81,7 @@ MIDDLEWARE = [
+     'django.middleware.common.CommonMiddleware',
+     'django.middleware.csrf.CsrfViewMiddleware',
+     'django.contrib.auth.middleware.AuthenticationMiddleware',
++    'rates.access.RatesAccessMiddleware',
+     'django.contrib.messages.middleware.MessageMiddleware',
+     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+ ]
+@@ -169,3 +170,7 @@ STORAGES = {
+ # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
+ 
+ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
++
++LOGIN_URL = 'rates:login'
++LOGIN_REDIRECT_URL = 'rates:freightrate_list'
++LOGOUT_REDIRECT_URL = 'rates:login'
+diff --git a/rates/access.py b/rates/access.py
+new file mode 100644
+index 0000000..ce78947
+--- /dev/null
++++ b/rates/access.py
+@@ -0,0 +1,37 @@
++from django.contrib.auth.views import redirect_to_login
++from django.core.exceptions import PermissionDenied
++from django.utils.deprecation import MiddlewareMixin
++from django.views.generic import DetailView, ListView
++
++
++class RatesAccessMiddleware(MiddlewareMixin):
++    """Require an explicit role; new application endpoints default to logist only."""
++
++    def process_view(self, request, view_func, view_args, view_kwargs):
++        match = request.resolver_match
++        if match.namespace == 'admin':
++            # Staff permissions must not provide a second write path for commerce.
++            if (request.user.is_staff and not request.user.is_superuser
++                    and request.user.groups.filter(name='commerce').exists()):
++                raise PermissionDenied
++            return
++        if match.namespace != 'rates' or match.url_name in ('login', 'logout'):
++            return
++        if not request.user.is_authenticated:
++            return redirect_to_login(request.get_full_path())
++
++        roles = set(request.user.groups.values_list('name', flat=True))
++        request.can_edit = request.user.is_superuser or ('logist' in roles and 'commerce' not in roles)
++        if request.can_edit:
++            return
++        if 'commerce' not in roles:
++            raise PermissionDenied
++
++        # Calculator POST only recalculates or exports, never saves rates.
++        if match.url_name == 'route_calculator':
++            return
++        view_class = getattr(view_func, 'view_class', None)
++        if (request.method in ('GET', 'HEAD', 'OPTIONS') and view_class
++                and issubclass(view_class, (ListView, DetailView))):
++            return
++        raise PermissionDenied
+diff --git a/rates/migrations/0008_roles.py b/rates/migrations/0008_roles.py
+new file mode 100644
+index 0000000..a38e6d5
+--- /dev/null
++++ b/rates/migrations/0008_roles.py
+@@ -0,0 +1,15 @@
++from django.db import migrations
++
++
++def create_roles(apps, schema_editor):
++    groups = apps.get_model('auth', 'Group').objects.using(schema_editor.connection.alias)
++    for name in ('logist', 'commerce'):
++        groups.get_or_create(name=name)
++
++
++class Migration(migrations.Migration):
++    dependencies = [
++        ('auth', '0012_alter_user_first_name_max_length'),
++        ('rates', '0007_alter_dropoff_unique_together_and_more'),
++    ]
++    operations = [migrations.RunPython(create_roles, migrations.RunPython.noop)]
+diff --git a/rates/templates/403.html b/rates/templates/403.html
+new file mode 100644
+index 0000000..ca522c4
+--- /dev/null
++++ b/rates/templates/403.html
+@@ -0,0 +1,6 @@
++{% extends 'base.html' %}
++{% block title %}Доступ запрещён{% endblock %}
++{% block content %}
++<h1>Доступ запрещён</h1>
++<p>У вашей учётной записи нет прав на это действие. Для изменения роли обратитесь к администратору.</p>
++{% endblock %}
+diff --git a/rates/templates/base.html b/rates/templates/base.html
+index ec7d6a2..09eb91a 100644
+--- a/rates/templates/base.html
++++ b/rates/templates/base.html
+@@ -14,6 +14,7 @@
+     <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
+         <div class="container-fluid">
+             <a class="navbar-brand" href="{% url 'rates:freightrate_list' %}">Логистика</a>
++            {% if user.is_authenticated %}
+             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+                 <span class="navbar-toggler-icon"></span>
+             </button>
+@@ -28,8 +29,14 @@
+                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:railimport_list' %}">Ж/Д импорт</a></li>
+                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:railexport_list' %}">Ж/Д экспорт</a></li>
+                 </ul>
++                <form method="post" action="{% url 'rates:logout' %}" class="d-flex gap-2 align-items-center">
++                    {% csrf_token %}
++                    <span class="navbar-text">{{ user.username }}</span>
++                    <button class="btn btn-outline-light btn-sm">Выйти</button>
++                </form>
+ 
+             </div>
++            {% endif %}
+         </div>
+     </nav>
+ 
+diff --git a/rates/templates/rates/dropoff_list.html b/rates/templates/rates/dropoff_list.html
+index c951c96..40803fd 100644
+--- a/rates/templates/rates/dropoff_list.html
++++ b/rates/templates/rates/dropoff_list.html
+@@ -3,7 +3,7 @@
+ {% block content %}
+ <div class="d-flex justify-content-between align-items-center mb-3">
+     <h1>Стоимость Drop-off</h1>
+-    <a href="{% url 'rates:dropoff_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить стоимость</a>
++    {% if request.can_edit %}<a href="{% url 'rates:dropoff_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить стоимость</a>{% endif %}
+ </div>
+ <form method="get" class="row g-2 mb-4">
+     <div class="col-md-3"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ filter_params.q }}"></div>
+@@ -22,7 +22,7 @@
+ <thead class="table-dark"><tr><th>ID</th><th>Линия</th><th>Город</th><th>Контейнер</th><th>Стоимость Drop-off</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
+ <tbody>{% for rate in rates %}
+ <tr><td>{{ rate.pk }}</td><td>{{ rate.line.lines }}</td><td>{{ rate.city.name }}</td><td>{{ rate.container_size.size }}/{{ rate.container_type.type }}{% if rate.container_ownership %} / {{ rate.container_ownership }}{% endif %}</td><td>{{ rate.drop_off_cost }} {% if rate.currency %}{{ rate.currency.currency }}{% else %}<span class="text-danger">(валюта не указана)</span>{% endif %}</td><td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
+-<td><a href="{% url 'rates:dropoff_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:dropoff_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
++<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:dropoff_detail' update_url='rates:dropoff_update' delete_url='rates:dropoff_delete' %}</td></tr>
+ {% empty %}<tr><td colspan="8" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+ {% include 'rates/tariff_pagination.html' %}
+ {% endblock %}
+diff --git a/rates/templates/rates/exchange_rate_list.html b/rates/templates/rates/exchange_rate_list.html
+index f36f91b..3d368e5 100644
+--- a/rates/templates/rates/exchange_rate_list.html
++++ b/rates/templates/rates/exchange_rate_list.html
+@@ -1,11 +1,11 @@
+ {% extends 'base.html' %}
+ {% block title %}Курсы валют{% endblock %}
+ {% block content %}
+-<div class="d-flex justify-content-between align-items-center mb-3"><h1>Курсы валют</h1><a href="{% url 'rates:exchange_rate_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить курс</a></div>
++<div class="d-flex justify-content-between align-items-center mb-3"><h1>Курсы валют</h1>{% if request.can_edit %}<a href="{% url 'rates:exchange_rate_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить курс</a>{% endif %}</div>
+ <p>Курс вводится за 1 единицу исходной валюты. Пример: 1 USD = 90 RUB. Для расчёта используется последний курс на дату начала фрахтовой ставки или ранее; обратный курс вычисляется автоматически. Кросс-курсы через третью валюту не рассчитываются.</p>
+ <p class="text-muted">Изменение курса влияет на пересчитываемые ставки, для которых он применяется.</p>
+ <div class="table-responsive"><table class="table table-striped table-hover"><thead class="table-dark"><tr><th>Дата</th><th>Из валюты</th><th>В валюту</th><th>Курс за 1 единицу</th><th>Действия</th></tr></thead><tbody>
+-{% for rate in exchange_rates %}<tr><td>{{ rate.effective_date|date:'d.m.Y' }}</td><td>{{ rate.from_currency.currency }}</td><td>{{ rate.to_currency.currency }}</td><td>{{ rate.rate }}</td><td><a href="{% url 'rates:exchange_rate_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:exchange_rate_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
++{% for rate in exchange_rates %}<tr><td>{{ rate.effective_date|date:'d.m.Y' }}</td><td>{{ rate.from_currency.currency }}</td><td>{{ rate.to_currency.currency }}</td><td>{{ rate.rate }}</td><td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:exchange_rate_detail' update_url='rates:exchange_rate_update' delete_url='rates:exchange_rate_delete' %}</td></tr>
+ {% empty %}<tr><td colspan="5" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+ {% include 'rates/tariff_pagination.html' %}
+ {% endblock %}
+diff --git a/rates/templates/rates/freightrate_form.html b/rates/templates/rates/freightrate_form.html
+index 7f3428e..c8a70d9 100644
+--- a/rates/templates/rates/freightrate_form.html
++++ b/rates/templates/rates/freightrate_form.html
+@@ -21,12 +21,6 @@
+ <a href="{% url 'rates:freightrate_list' %}" class="btn btn-secondary">Отмена</a>
+ </form>
+ {% if calculation %}
+-<div class="card mt-4"><div class="card-header"><strong>Расчёт по данным формы</strong></div><div class="card-body">
+-<p class="text-muted">После изменения полей нажмите «Рассчитать без сохранения», чтобы обновить расчёт. Значения в таблице приведены к валюте фрахта.</p>
+-{% if calculation.warnings %}<div class="alert alert-warning"><strong>Частичный итог — требуются уточнения:</strong><ul class="mb-0">{% for warning in calculation.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>{% endif %}
+-<div class="table-responsive"><table class="table table-striped"><thead><tr><th>Компонент</th><th>Сумма, {{ calculation_currency.currency }}</th><th>Источник</th></tr></thead><tbody>
+-{% for item in calculation.items %}<tr><td>{{ item.name }}</td><td>{{ item.amount|floatformat:2 }}</td><td>{{ item.source }}</td></tr>{% endfor %}
+-<tr><th>{% if calculation.partial %}Частичный итог{% else %}Итого{% endif %}</th><th>{{ calculation.total|floatformat:2 }}</th><td>{{ calculation_currency.currency }}</td></tr></tbody></table></div>
+-</div></div>
++{% include 'rates/includes/freight_calculation.html' %}
+ {% else %}<p class="text-muted mt-4">Заполните обязательные поля и нажмите «Рассчитать без сохранения», чтобы увидеть состав суммы.</p>{% endif %}
+ {% endblock %}
+diff --git a/rates/templates/rates/freightrate_list.html b/rates/templates/rates/freightrate_list.html
+index 3092fbf..d807796 100644
+--- a/rates/templates/rates/freightrate_list.html
++++ b/rates/templates/rates/freightrate_list.html
+@@ -4,10 +4,12 @@
+ {% block content %}
+ <div class="d-flex justify-content-between align-items-center mb-3">
+     <h1>Фрахтовые ставки</h1>
++    {% if request.can_edit %}
+     <div class="d-flex gap-2 flex-wrap"><a href="{% url 'rates:freight_excel_import' %}" class="btn btn-outline-primary"><i class="fas fa-file-excel"></i> Загрузить Excel</a>
+     <a href="{% url 'rates:freightrate_create' %}" class="btn btn-primary">
+         <i class="fas fa-plus"></i> Добавить ставку
+     </a></div>
++    {% endif %}
+ </div>
+ 
+ <!-- Фильтры -->
+@@ -89,8 +91,7 @@
+                 <td><strong>{{ rate.total_rate|floatformat:2 }}</strong> {{ rate.currency.currency }}{% if rate.calculation.partial %}<br><span class="text-danger" title="{% for warning in rate.calculation.warnings %}{{ warning }} {% endfor %}">Частичный итог</span>{% endif %}</td>
+                 <td>{% if rate.special_rate_note %}<i class="fas fa-star text-warning"></i>{% endif %}</td>
+                 <td>
+-                    <a href="{% url 'rates:freightrate_update' rate.pk %}" class="btn btn-sm btn-outline-primary"><i class="fas fa-edit"></i></a>
+-                    <a href="{% url 'rates:freightrate_delete' rate.pk %}" class="btn btn-sm btn-outline-danger"><i class="fas fa-trash"></i></a>
++                    {% include 'rates/includes/rate_actions.html' with detail_url='rates:freightrate_detail' update_url='rates:freightrate_update' delete_url='rates:freightrate_delete' %}
+                 </td>
+             </tr>
+             {% empty %}
+diff --git a/rates/templates/rates/includes/freight_calculation.html b/rates/templates/rates/includes/freight_calculation.html
+new file mode 100644
+index 0000000..764984f
+--- /dev/null
++++ b/rates/templates/rates/includes/freight_calculation.html
+@@ -0,0 +1,7 @@
++<div class="card mt-4"><div class="card-header"><strong>{% if readonly %}Состав ставки{% else %}Расчёт по данным формы{% endif %}</strong></div><div class="card-body">
++<p class="text-muted">{% if not readonly %}После изменения полей нажмите «Рассчитать без сохранения», чтобы обновить расчёт. {% endif %}Значения в таблице приведены к валюте фрахта.</p>
++{% if calculation.warnings %}<div class="alert alert-warning"><strong>Частичный итог — требуются уточнения:</strong><ul class="mb-0">{% for warning in calculation.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>{% endif %}
++<div class="table-responsive"><table class="table table-striped"><thead><tr><th>Компонент</th><th>Сумма, {{ calculation_currency.currency }}</th><th>Источник</th></tr></thead><tbody>
++{% for item in calculation.items %}<tr><td>{{ item.name }}</td><td>{{ item.amount|floatformat:2 }}</td><td>{{ item.source }}</td></tr>{% endfor %}
++<tr><th>{% if calculation.partial %}Частичный итог{% else %}Итого{% endif %}</th><th>{{ calculation.total|floatformat:2 }}</th><td>{{ calculation_currency.currency }}</td></tr></tbody></table></div>
++</div></div>
+diff --git a/rates/templates/rates/includes/rate_actions.html b/rates/templates/rates/includes/rate_actions.html
+new file mode 100644
+index 0000000..6f06897
+--- /dev/null
++++ b/rates/templates/rates/includes/rate_actions.html
+@@ -0,0 +1,7 @@
++<div class="d-flex gap-1">
++  <a href="{% url detail_url rate.pk %}{% querystring %}" class="btn btn-sm btn-outline-secondary text-nowrap" title="Просмотреть без редактирования"><i class="fas fa-eye"></i> Подробнее</a>
++  {% if request.can_edit %}
++    <a href="{% url update_url rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a>
++    <a href="{% url delete_url rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a>
++  {% endif %}
++</div>
+diff --git a/rates/templates/rates/linecharge_list.html b/rates/templates/rates/linecharge_list.html
+index 7356172..940ab27 100644
+--- a/rates/templates/rates/linecharge_list.html
++++ b/rates/templates/rates/linecharge_list.html
+@@ -3,7 +3,7 @@
+ {% block content %}
+ <div class="d-flex justify-content-between align-items-center mb-3">
+     <h1>Дополнительные сборы линий</h1>
+-    <a href="{% url 'rates:linecharge_create' %}{% if filter_params.local_cost %}?local_cost={{ filter_params.local_cost|urlencode }}{% endif %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сбор</a>
++    {% if request.can_edit %}<a href="{% url 'rates:linecharge_create' %}{% if filter_params.local_cost %}?local_cost={{ filter_params.local_cost|urlencode }}{% endif %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сбор</a>{% endif %}
+ </div>
+ <form method="get" class="row g-2 mb-4">
+     {% if filter_params.local_cost %}<input type="hidden" name="local_cost" value="{{ filter_params.local_cost }}">{% endif %}
+@@ -25,7 +25,7 @@
+ <thead class="table-dark"><tr><th>ID</th><th>Локальные сборы</th><th>Линия</th><th>Агент</th><th>Порт</th><th>Терминал</th><th>Контейнер</th><th>Наименование</th><th>Сумма</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
+ <tbody>{% for rate in rates %}
+ <tr><td>{{ rate.pk }}</td><td>#{{ rate.local_cost_id }}</td><td>{{ rate.local_cost.line.lines }}</td><td>{{ rate.local_cost.agent.agents }}</td><td>{{ rate.local_cost.port.sea_ports }}</td><td>{{ rate.local_cost.terminal.terminal }}</td><td>{{ rate.local_cost.container_size.size }}/{{ rate.local_cost.container_type.type }}{% if rate.local_cost.container_ownership %} / {{ rate.local_cost.container_ownership }}{% endif %}</td><td>{{ rate.charge_name }}</td><td>{{ rate.charge_amount }} {{ rate.currency.currency }}</td><td>{{ rate.local_cost.valid_from|date:'d.m.Y' }}</td><td>{{ rate.local_cost.valid_to|date:'d.m.Y' }}</td>
+-<td><a href="{% url 'rates:linecharge_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:linecharge_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
++<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:linecharge_detail' update_url='rates:linecharge_update' delete_url='rates:linecharge_delete' %}</td></tr>
+ {% empty %}<tr><td colspan="12" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+ {% include 'rates/tariff_pagination.html' %}
+ {% endblock %}
+diff --git a/rates/templates/rates/localcosts_list.html b/rates/templates/rates/localcosts_list.html
+index 504b9bd..313643b 100644
+--- a/rates/templates/rates/localcosts_list.html
++++ b/rates/templates/rates/localcosts_list.html
+@@ -3,7 +3,7 @@
+ {% block content %}
+ <div class="d-flex justify-content-between align-items-center mb-3">
+     <h1>Локальные сборы</h1>
+-    <a href="{% url 'rates:localcosts_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сборы</a>
++    {% if request.can_edit %}<a href="{% url 'rates:localcosts_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сборы</a>{% endif %}
+ </div>
+ <form method="get" class="row g-2 mb-4">
+     <div class="col-md-3"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ filter_params.q }}"></div>
+@@ -23,9 +23,9 @@
+ <tbody>{% for rate in rates %}
+ <tr><td>{{ rate.id }}</td><td>{{ rate.line.lines }}</td><td>{{ rate.agent.agents }}</td><td>{{ rate.port.sea_ports }}</td><td>{{ rate.terminal.terminal }}</td><td>{{ rate.container_size.size }}/{{ rate.container_type.type }}{% if rate.container_ownership %} / {{ rate.container_ownership }}{% endif %}</td><td>{{ rate.conversion }}%</td><td>{{ rate.thc }} {{ rate.currency_thc.currency }}</td><td>{{ rate.thc_3d_cat }} {{ rate.currency_thc_3d_cat.currency }}</td>
+ <td>{% for charge in rate.line_charges.all %}<div>{{ charge.charge_name }}: {{ charge.charge_amount }} {{ charge.currency.currency }}</div>{% empty %}—{% endfor %}
+-<div><a href="{% url 'rates:linecharge_list' %}?local_cost={{ rate.pk }}">Все сборы</a> · <a href="{% url 'rates:linecharge_create' %}?local_cost={{ rate.pk }}">Добавить</a></div></td>
++<div><a href="{% url 'rates:linecharge_list' %}?local_cost={{ rate.pk }}">Все сборы</a>{% if request.can_edit %} · <a href="{% url 'rates:linecharge_create' %}?local_cost={{ rate.pk }}">Добавить</a>{% endif %}</div></td>
+ <td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
+-<td><a href="{% url 'rates:localcosts_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:localcosts_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
++<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:localcosts_detail' update_url='rates:localcosts_update' delete_url='rates:localcosts_delete' %}</td></tr>
+ {% empty %}<tr><td colspan="13" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+ {% include 'rates/tariff_pagination.html' %}
+ {% endblock %}
+diff --git a/rates/templates/rates/login.html b/rates/templates/rates/login.html
+index 566549b..02b367e 100644
+--- a/rates/templates/rates/login.html
++++ b/rates/templates/rates/login.html
+@@ -1,10 +1,19 @@
+-<!DOCTYPE html>
+-<html lang="en">
+-<head>
+-    <meta charset="UTF-8">
+-    <title>Title</title>
+-</head>
+-<body>
+-
+-</body>
+-</html>
+\ No newline at end of file
++{% extends 'base.html' %}
++{% block title %}Вход — Логистика{% endblock %}
++{% block content %}
++<div class="card shadow-sm mx-auto mt-5" style="max-width: 26rem">
++  <div class="card-body p-4">
++    <h1 class="h4 mb-4">Вход в базу ставок</h1>
++    {% if form.errors %}<p class="alert alert-danger" role="alert">Не удалось войти. Проверьте логин и пароль.</p>{% endif %}
++    <form method="post">
++      {% csrf_token %}
++      <input type="hidden" name="next" value="{{ next }}">
++      <label class="form-label" for="username">Логин</label>
++      <input class="form-control mb-3" id="username" name="username" value="{{ form.username.value|default:'' }}" autocomplete="username" required autofocus>
++      <label class="form-label" for="password">Пароль</label>
++      <input class="form-control mb-4" type="password" id="password" name="password" autocomplete="current-password" required>
++      <button class="btn btn-primary w-100">Войти</button>
++    </form>
++  </div>
++</div>
++{% endblock %}
+diff --git a/rates/templates/rates/logout.html b/rates/templates/rates/logout.html
+deleted file mode 100644
+index 566549b..0000000
+--- a/rates/templates/rates/logout.html
++++ /dev/null
+@@ -1,10 +0,0 @@
+-<!DOCTYPE html>
+-<html lang="en">
+-<head>
+-    <meta charset="UTF-8">
+-    <title>Title</title>
+-</head>
+-<body>
+-
+-</body>
+-</html>
+\ No newline at end of file
+diff --git a/rates/templates/rates/rail_list_content.html b/rates/templates/rates/rail_list_content.html
+index 9d309bd..1a5f65a 100644
+--- a/rates/templates/rates/rail_list_content.html
++++ b/rates/templates/rates/rail_list_content.html
+@@ -1,4 +1,4 @@
+-<div class="d-flex justify-content-between align-items-center mb-3"><h1>{{ title }}</h1><a href="{% url create_url %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить тариф</a></div>
++<div class="d-flex justify-content-between align-items-center mb-3"><h1>{{ title }}</h1>{% if request.can_edit %}<a href="{% url create_url %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить тариф</a>{% endif %}</div>
+ <form method="get" class="row g-2 mb-4">
+     <div class="col-md-3"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ filter_params.q }}"></div>
+     <div class="col-md-2"><select name="operator" class="form-select"><option value="">Все операторы</option>{% for operator in operators %}<option value="{{ operator.id }}" {% if filter_params.operator == operator.id|stringformat:'s' %}selected{% endif %}>{{ operator.name }}</option>{% endfor %}</select></div>
+@@ -14,6 +14,6 @@
+ <tbody>{% for rate in rates %}<tr><td>{{ rate.id }}</td><td>{{ rate.operator.name }}</td>
+ {% if direction == 'import' %}<td>{{ rate.port.sea_ports }}</td><td>{{ rate.city.name }}</td><td>{{ rate.station.station }}</td>{% else %}<td>{{ rate.city.name }}</td><td>{{ rate.station.station }}</td><td>{{ rate.port.sea_ports }}</td>{% endif %}
+ <td>{{ rate.container_size.size }}/{{ rate.container_type.type }}{% if rate.container_ownership %} / {{ rate.container_ownership }}{% endif %}</td><td>{{ rate.get_weight_choice_display }}</td><td>{{ rate.rate }} {{ rate.rate_currency.currency }}</td><td>{{ rate.security_cost }} {{ rate.security_currency.currency }}</td><td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
+-<td><a href="{% url update_url rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url delete_url rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
++<td>{% include 'rates/includes/rate_actions.html' %}</td></tr>
+ {% empty %}<tr><td colspan="12" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+ {% include 'rates/tariff_pagination.html' %}
+diff --git a/rates/templates/rates/railexport_list.html b/rates/templates/rates/railexport_list.html
+index 56ecbfd..b246222 100644
+--- a/rates/templates/rates/railexport_list.html
++++ b/rates/templates/rates/railexport_list.html
+@@ -1,3 +1,3 @@
+ {% extends 'base.html' %}
+ {% block title %}Ж/Д тарифы — экспорт{% endblock %}
+-{% block content %}{% include 'rates/rail_list_content.html' with title='Ж/Д тарифы — экспорт' direction='export' list_url='rates:railexport_list' create_url='rates:railexport_create' update_url='rates:railexport_update' delete_url='rates:railexport_delete' %}{% endblock %}
++{% block content %}{% include 'rates/rail_list_content.html' with title='Ж/Д тарифы — экспорт' direction='export' list_url='rates:railexport_list' create_url='rates:railexport_create' detail_url='rates:railexport_detail' update_url='rates:railexport_update' delete_url='rates:railexport_delete' %}{% endblock %}
+diff --git a/rates/templates/rates/railimport_list.html b/rates/templates/rates/railimport_list.html
+index 09a9966..f1ce2b7 100644
+--- a/rates/templates/rates/railimport_list.html
++++ b/rates/templates/rates/railimport_list.html
+@@ -1,3 +1,3 @@
+ {% extends 'base.html' %}
+ {% block title %}Ж/Д тарифы — импорт{% endblock %}
+-{% block content %}{% include 'rates/rail_list_content.html' with title='Ж/Д тарифы — импорт' direction='import' list_url='rates:railimport_list' create_url='rates:railimport_create' update_url='rates:railimport_update' delete_url='rates:railimport_delete' %}{% endblock %}
++{% block content %}{% include 'rates/rail_list_content.html' with title='Ж/Д тарифы — импорт' direction='import' list_url='rates:railimport_list' create_url='rates:railimport_create' detail_url='rates:railimport_detail' update_url='rates:railimport_update' delete_url='rates:railimport_delete' %}{% endblock %}
+diff --git a/rates/templates/rates/rate_detail.html b/rates/templates/rates/rate_detail.html
+new file mode 100644
+index 0000000..8727454
+--- /dev/null
++++ b/rates/templates/rates/rate_detail.html
+@@ -0,0 +1,19 @@
++{% extends 'base.html' %}
++{% block title %}{{ title }} №{{ object.pk }}{% endblock %}
++{% block content %}
++<a class="btn btn-outline-secondary mb-3" href="{% url list_url %}{% querystring %}">← К списку</a>
++<h1 class="h3 mb-3">{{ title }} №{{ object.pk }}</h1>
++<dl class="row mx-0 border rounded pt-3">
++  {% for label, value in fields %}
++    <div class="col-md-6 mb-3 text-break">
++      <dt class="small text-muted">{{ label }}</dt>
++      <dd class="mb-0">{% if value == None or value == '' %}—{% else %}{{ value|linebreaksbr }}{% endif %}</dd>
++    </div>
++  {% endfor %}
++</dl>
++{% if charges %}
++  <h2 class="h5">Дополнительные сборы</h2>
++  <ul>{% for charge in charges %}<li>{{ charge }}</li>{% endfor %}</ul>
++{% endif %}
++{% if calculation %}{% include 'rates/includes/freight_calculation.html' with readonly=True %}{% endif %}
++{% endblock %}
+diff --git a/rates/templates/rates/route_calculator.html b/rates/templates/rates/route_calculator.html
+index 4946c1c..032b3de 100644
+--- a/rates/templates/rates/route_calculator.html
++++ b/rates/templates/rates/route_calculator.html
+@@ -17,10 +17,10 @@
+ <thead class="table-dark"><tr><th>POL</th><th>POD</th><th>Фрахт</th><th>Город назначения</th><th>Ставка Ж/Д</th><th>Ставка авто</th><th>Итог USD</th><th>Итог RUB</th></tr></thead>
+ <tbody>{% for row in rows %}<tr{% if row.is_best %} class="table-success"{% endif %}>
+ <td>{{ row.freight.pol.sea_ports }}{% if row.is_best %}<br><span class="badge text-bg-success">Лучшая цена</span>{% endif %}</td><td>{{ row.freight.pod.sea_ports }}</td>
+-<td><strong>{{ row.calculation.total|floatformat:2 }} {{ row.freight.currency.currency }}</strong><br><small>{{ row.freight.shipping_line.lines }} · {{ row.freight.container_size.size }}/{{ row.freight.container_type.type }}{% if row.freight.container_ownership %} / {{ row.freight.container_ownership }}{% endif %}<br>Фрахт #{{ row.freight.pk }}</small><br>
++<td><strong>{{ row.calculation.total|floatformat:2 }} {{ row.freight.currency.currency }}</strong><br><small>{{ row.freight.shipping_line.lines }} · {{ row.freight.container_size.size }}/{{ row.freight.container_type.type }}{% if row.freight.container_ownership %} / {{ row.freight.container_ownership }}{% endif %}<br><a href="{% url 'rates:freightrate_detail' row.freight.pk %}" target="_blank" rel="noopener" title="Подробнее в новой вкладке">Фрахт #{{ row.freight.pk }} <i class="fas fa-eye"></i></a></small><br>
+ <div class="form-check mt-1"><input class="form-check-input" type="checkbox" value="1" name="drop_{{ row.key }}" id="drop_{{ row.key }}" {% if row.opts.drop %}checked{% endif %} {% if row.freight.drop_off_included %}disabled{% endif %}><label class="form-check-label" for="drop_{{ row.key }}">Drop-off{% if row.freight.drop_off_included %} уже включён{% endif %}</label></div></td>
+ <td>{{ row.city.name }}</td>
+-<td>{% if row.rail %}{{ row.rail.rate }} {{ row.rail.rate_currency.currency }}<br><small>{{ row.rail.operator.name }} · {{ row.rail.station.station }}<br>{{ row.rail.get_weight_choice_display }} · Ж/Д #{{ row.rail.pk }}</small><div class="form-check mt-1"><input class="form-check-input" type="checkbox" value="1" name="security_{{ row.key }}" id="security_{{ row.key }}" {% if row.opts.security %}checked{% endif %}><label class="form-check-label" for="security_{{ row.key }}">Охрана: {{ row.rail.security_cost }} {{ row.rail.security_currency.currency }}</label></div>{% else %}<span class="text-muted">—</span>{% endif %}</td>
++<td>{% if row.rail %}{{ row.rail.rate }} {{ row.rail.rate_currency.currency }}<br><small>{{ row.rail.operator.name }} · {{ row.rail.station.station }}<br>{{ row.rail.get_weight_choice_display }} · <a href="{% url 'rates:railimport_detail' row.rail.pk %}" target="_blank" rel="noopener" title="Подробнее в новой вкладке">Ж/Д #{{ row.rail.pk }} <i class="fas fa-eye"></i></a></small><div class="form-check mt-1"><input class="form-check-input" type="checkbox" value="1" name="security_{{ row.key }}" id="security_{{ row.key }}" {% if row.opts.security %}checked{% endif %}><label class="form-check-label" for="security_{{ row.key }}">Охрана: {{ row.rail.security_cost }} {{ row.rail.security_currency.currency }}</label></div>{% else %}<span class="text-muted">—</span>{% endif %}</td>
+ <td><label class="visually-hidden" for="auto_{{ row.key }}">Стоимость авто</label><input type="text" inputmode="decimal" name="auto_{{ row.key }}" id="auto_{{ row.key }}" value="{{ row.opts.auto }}" class="form-control form-control-sm" placeholder="Не указано" style="min-width: 110px"><select name="auto_currency_{{ row.key }}" class="form-select form-select-sm mt-1" aria-label="Валюта авто"><option value="RUB" {% if row.opts.auto_currency == 'RUB' %}selected{% endif %}>RUB</option><option value="USD" {% if row.opts.auto_currency == 'USD' %}selected{% endif %}>USD</option></select></td>
+ <td>{% if row.total_usd != None %}<strong>{{ row.total_usd|floatformat:2 }}</strong>{% else %}—{% endif %}{% if row.warnings %}<br><small class="text-danger">Частичный итог</small>{% endif %}</td><td>{% if row.total_rub != None %}<strong>{{ row.total_rub|floatformat:2 }}</strong>{% else %}—{% endif %}{% if row.warnings %}<br><small class="text-danger">Частичный итог</small>{% endif %}</td></tr>
+ {% if row.warnings %}<tr><td colspan="8"><ul class="mb-0 small text-danger">{% for warning in row.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></td></tr>{% endif %}
+diff --git a/rates/tests.py b/rates/tests.py
+index 5e0d222..2c49094 100644
+--- a/rates/tests.py
++++ b/rates/tests.py
+@@ -1,6 +1,7 @@
+ from datetime import date
+ from decimal import Decimal
+ 
++from django.contrib.auth.models import Group, User
+ from django.test import TestCase
+ from django.urls import reverse
+ 
+@@ -11,7 +12,51 @@ from .models import (
+ )
+ 
+ 
+-class TariffPagesTests(TestCase):
++class AccessTests(TestCase):
++    def test_login_next_and_logout(self):
++        target = reverse('rates:railimport_list') + '?page=1'
++        login = reverse('rates:login')
++        response = self.client.get(target)
++        self.assertRedirects(response, login + '?next=/freight/railimport_list%3Fpage%3D1')
++        reader = User.objects.create_user('reader', password='test-password')
++        reader.groups.add(Group.objects.get(name='commerce'))
++        response = self.client.post(login, {'username': 'reader', 'password': 'test-password', 'next': target})
++        self.assertRedirects(response, target)
++        self.assertRedirects(self.client.post(reverse('rates:logout')), login)
++        self.assertEqual(self.client.get(reverse('rates:route_calculator')).status_code, 302)
++
++    def test_role_required_and_superuser_allowed(self):
++        user = User.objects.create_user('new')
++        self.client.force_login(user)
++        self.assertEqual(self.client.get(reverse('rates:freightrate_list')).status_code, 403)
++        user.is_superuser = True
++        user.save()
++        self.assertEqual(self.client.get(reverse('rates:freightrate_create')).status_code, 200)
++
++    def test_commerce_cannot_access_write_endpoints(self):
++        reader = User.objects.create_user('reader', is_staff=True)
++        reader.groups.add(Group.objects.get(name='commerce'))
++        self.client.force_login(reader)
++        urls = [reverse('rates:freight_excel_import'), reverse('rates:freight_excel_template'),
++                reverse('admin:rates_freightrates_add')]
++        for kind in ('freightrate', 'railimport', 'railexport', 'localcosts', 'linecharge', 'exchange_rate', 'dropoff'):
++            urls.append(reverse(f'rates:{kind}_create'))
++            for action in ('update', 'delete'):
++                urls.append(reverse(f'rates:{kind}_{action}', args=[1]))
++        for url in urls:
++            with self.subTest(url=url):
++                self.assertEqual(self.client.get(url).status_code, 403)
++                self.assertEqual(self.client.post(url).status_code, 403)
++
++
++class LogistTestCase(TestCase):
++    def setUp(self):
++        user = User.objects.create_user('editor')
++        user.groups.add(Group.objects.get(name='logist'))
++        self.client.force_login(user)
++
++
++class TariffPagesTests(LogistTestCase):
+     @classmethod
+     def setUpTestData(cls):
+         cls.line = ShippingLines.objects.create(lines='Тестовая линия')
+@@ -40,6 +85,20 @@ class TariffPagesTests(TestCase):
+         cls.rail_import = RailTariffImport.objects.create(**data)
+         cls.rail_export = RailTariffExport.objects.create(**data)
+ 
++    def test_commerce_reads_tariffs_without_edit_links(self):
++        reader = User.objects.create_user('reader')
++        reader.groups.add(Group.objects.get(name='commerce'))
++        self.client.force_login(reader)
++        for kind, rate in [('railimport', self.rail_import), ('railexport', self.rail_export),
++                           ('localcosts', self.local), ('linecharge', self.local.line_charges.get())]:
++            with self.subTest(kind=kind):
++                listing = self.client.get(reverse(f'rates:{kind}_list'))
++                detail = reverse(f'rates:{kind}_detail', args=[rate.pk])
++                self.assertContains(listing, detail)
++                for path in ('/create/', '/edit/', '/delete/'):
++                    self.assertNotContains(listing, path)
++                self.assertContains(self.client.get(detail), 'К списку')
++
+     def test_lists_display_correct_models_and_related_data(self):
+         local = self.client.get(reverse('rates:localcosts_list'))
+         self.assertContains(local, 'Тестовая линия')
+@@ -202,7 +261,7 @@ class TariffPagesTests(TestCase):
+             self.assertEqual(response.status_code, 200)
+ 
+ 
+-class FreightCalculationTests(TestCase):
++class FreightCalculationTests(LogistTestCase):
+     @classmethod
+     def setUpTestData(cls):
+         from .models import ExchangeRate, FreightRates, FreightTerm
+@@ -246,6 +305,29 @@ class FreightCalculationTests(TestCase):
+             currency=cls.usd, pol=cls.port, pod=cls.pod, city=cls.city,
+             freight_terms_in_pol=cls.terms['FI'], freight_terms_in_pod=cls.terms['FO'])
+ 
++    def test_read_only_freight_card_for_both_roles(self):
++        self.freight.comments = 'Особые условия перевозки'
++        self.freight.save()
++        url = reverse('rates:freightrate_detail', args=[self.freight.pk])
++        for role in ('logist', 'commerce'):
++            with self.subTest(role=role):
++                user = User.objects.create_user(role)
++                user.groups.add(Group.objects.get(name=role))
++                self.client.force_login(user)
++                listing = self.client.get(reverse('rates:freightrate_list'))
++                self.assertContains(listing, url)
++                if role == 'commerce':
++                    self.assertNotContains(listing, 'Загрузить Excel')
++                    self.assertNotContains(listing, '/edit/')
++                detail = self.client.get(url, {'page': 2})
++                self.assertContains(detail, 'Особые условия перевозки')
++                self.assertContains(detail, '1325.00')
++                self.assertContains(detail, '/freight/?page=2')
++                self.assertNotContains(detail, 'Сохранить')
++                self.assertEqual(self.client.post(url).status_code, 405 if role == 'logist' else 403)
++        response = self.client.post(reverse('rates:route_calculator'), self.route_params(action='recalculate'))
++        self.assertContains(response, url)
++
+     def fresh(self):
+         from .models import FreightRates
+         return FreightRates.objects.get(pk=self.freight.pk)
+diff --git a/rates/urls.py b/rates/urls.py
+index cd701dd..44101fa 100644
+--- a/rates/urls.py
++++ b/rates/urls.py
+@@ -1,7 +1,9 @@
++from django.contrib.auth.views import LoginView, LogoutView
++from . import models
+ from django.urls import path
+ from .views import (
+     FreightRatesListView, FreightRatesCreateView, freight_excel_import, freight_excel_template,
+-    route_calculator,
++    route_calculator, RateDetailView,
+     FreightRatesUpdateView, FreightRatesDeleteView,
+     DropOffListView, DropOffCreateView, DropOffUpdateView, DropOffDeleteView,
+     ExchangeRateListView, ExchangeRateCreateView, ExchangeRateUpdateView, ExchangeRateDeleteView,
+@@ -14,38 +16,52 @@ from .views import (
+ app_name = 'rates'
+ 
+ urlpatterns = [
++    path('', FreightRatesListView.as_view(), name='home'),
+     path('freight/', FreightRatesListView.as_view(), name='freightrate_list'),
+     path('calculator/', route_calculator, name='route_calculator'),
+     path('freight/create/', FreightRatesCreateView.as_view(), name='freightrate_create'),
+     path('freight/import/', freight_excel_import, name='freight_excel_import'),
+     path('freight/import/template/', freight_excel_template, name='freight_excel_template'),
++    path('freight/<int:pk>/', RateDetailView.as_view(
++        model=models.FreightRates, list_url='rates:freightrate_list'), name='freightrate_detail'),
+     path('freight/<int:pk>/edit/', FreightRatesUpdateView.as_view(), name='freightrate_update'),
+     path('freight/<int:pk>/delete/', FreightRatesDeleteView.as_view(), name='freightrate_delete'),
+     path('freight/localcosts_list', LocalCostsListView.as_view(), name='localcosts_list'),
+     path('freight/localcosts/create/', LocalCostsCreateView.as_view(), name='localcosts_create'),
++    path('freight/localcosts/<int:pk>/', RateDetailView.as_view(
++        model=models.LocalCosts, list_url='rates:localcosts_list'), name='localcosts_detail'),
+     path('freight/localcosts/<int:pk>/edit/', LocalCostsUpdateView.as_view(), name='localcosts_update'),
+     path('freight/localcosts/<int:pk>/delete/', LocalCostsDeleteView.as_view(), name='localcosts_delete'),
+     path('freight/exchange-rates/', ExchangeRateListView.as_view(), name='exchange_rate_list'),
+     path('freight/exchange-rates/create/', ExchangeRateCreateView.as_view(), name='exchange_rate_create'),
++    path('freight/exchange-rates/<int:pk>/', RateDetailView.as_view(
++        model=models.ExchangeRate, list_url='rates:exchange_rate_list'), name='exchange_rate_detail'),
+     path('freight/exchange-rates/<int:pk>/edit/', ExchangeRateUpdateView.as_view(), name='exchange_rate_update'),
+     path('freight/exchange-rates/<int:pk>/delete/', ExchangeRateDeleteView.as_view(), name='exchange_rate_delete'),
+     path('freight/dropoff_list', DropOffListView.as_view(), name='dropoff_list'),
+     path('freight/dropoff/create/', DropOffCreateView.as_view(), name='dropoff_create'),
++    path('freight/dropoff/<int:pk>/', RateDetailView.as_view(
++        model=models.DropOff, list_url='rates:dropoff_list'), name='dropoff_detail'),
+     path('freight/dropoff/<int:pk>/edit/', DropOffUpdateView.as_view(), name='dropoff_update'),
+     path('freight/dropoff/<int:pk>/delete/', DropOffDeleteView.as_view(), name='dropoff_delete'),
+     path('freight/linecharges/', LocalCostLineChargeListView.as_view(), name='linecharge_list'),
+     path('freight/linecharges/create/', LineChargeCreateView.as_view(), name='linecharge_create'),
++    path('freight/linecharges/<int:pk>/', RateDetailView.as_view(
++        model=models.LocalCostLineCharge, list_url='rates:linecharge_list'), name='linecharge_detail'),
+     path('freight/linecharges/<int:pk>/edit/', LineChargeUpdateView.as_view(), name='linecharge_update'),
+     path('freight/linecharges/<int:pk>/delete/', LineChargeDeleteView.as_view(), name='linecharge_delete'),
+     path('freight/railimport_list', RailTariffImportListView.as_view(), name='railimport_list'),
+     path('freight/railimport/create/', RailImportCreateView.as_view(), name='railimport_create'),
++    path('freight/railimport/<int:pk>/', RateDetailView.as_view(
++        model=models.RailTariffImport, list_url='rates:railimport_list'), name='railimport_detail'),
+     path('freight/railimport/<int:pk>/edit/', RailImportUpdateView.as_view(), name='railimport_update'),
+     path('freight/railimport/<int:pk>/delete/', RailImportDeleteView.as_view(), name='railimport_delete'),
+     path('freight/railexport_list', RailTariffExportListView.as_view(), name='railexport_list'),
+     path('freight/railexport/create/', RailExportCreateView.as_view(), name='railexport_create'),
++    path('freight/railexport/<int:pk>/', RateDetailView.as_view(
++        model=models.RailTariffExport, list_url='rates:railexport_list'), name='railexport_detail'),
+     path('freight/railexport/<int:pk>/edit/', RailExportUpdateView.as_view(), name='railexport_update'),
+     path('freight/railexport/<int:pk>/delete/', RailExportDeleteView.as_view(), name='railexport_delete'),
+-    path('freight/login', FreightRatesListView.as_view(), name='login'),
+-    path('freight/logout', FreightRatesListView.as_view(), name='logout'),
+-    # аналогично для остальных моделей...
+-]
+\ No newline at end of file
++    path('freight/login', LoginView.as_view(template_name='rates/login.html'), name='login'),
++    path('freight/logout', LogoutView.as_view(), name='logout'),
++]
+diff --git a/rates/views.py b/rates/views.py
+index 90ab000..c3da274 100644
+--- a/rates/views.py
++++ b/rates/views.py
+@@ -1,6 +1,7 @@
+-from django.contrib.auth.models import User
++from datetime import date
++
+ from django.urls import reverse_lazy
+-from django.views.generic import ListView, CreateView, UpdateView, DeleteView
++from django.views.generic import ListView, CreateView, UpdateView, DeleteView, DetailView
+ from django.contrib.messages.views import SuccessMessageMixin
+ from django.db.models import Q
+ from .models import FreightRates, LocalCosts, DropOff, RailTariffImport, RailTariffExport
+@@ -98,15 +99,40 @@ class FreightRatesDeleteView(SuccessMessageMixin, DeleteView):
+     success_url = reverse_lazy('rates:freightrate_list')
+     success_message = 'Ставка удалена.'
+ 
+-class Login (SuccessMessageMixin, CreateView):
+-    model = User
+-    template_name = 'rates/login.html'
+-    success_url = reverse_lazy('rates:login')
+ 
+-class Logout (SuccessMessageMixin, DeleteView):
+-    model = User
+-    template_name = 'rates/logout.html'
+-    success_url = reverse_lazy('rates:login')
++class RateDetailView(DetailView):
++    template_name = 'rates/rate_detail.html'
++    list_url = None
++
++    def get_queryset(self):
++        relations = [field.name for field in self.model._meta.fields if field.many_to_one]
++        return super().get_queryset().select_related(*relations)
++
++    def get_context_data(self, **kwargs):
++        context = super().get_context_data(**kwargs)
++        rate = self.object
++        fields = []
++        for field in self.model._meta.fields:
++            if field.primary_key:
++                continue
++            value = getattr(rate, field.name)
++            if field.choices:
++                value = getattr(rate, f'get_{field.name}_display')()
++            elif field.name == 'container_size':
++                value = value.size
++            elif field.name == 'container_type':
++                value = value.type
++            elif isinstance(value, date):
++                value = value.strftime('%d.%m.%Y')
++            elif isinstance(value, bool):
++                value = 'Да' if value else 'Нет'
++            fields.append((field.verbose_name, value))
++        context.update(title=self.model._meta.verbose_name, fields=fields, list_url=self.list_url)
++        if isinstance(rate, FreightRates):
++            context.update(calculation=rate.calculation, calculation_currency=rate.currency)
++        elif isinstance(rate, LocalCosts):
++            context['charges'] = rate.line_charges.select_related('currency')
++        return context
+ 
+ 
+ from django.db.models import Prefetch

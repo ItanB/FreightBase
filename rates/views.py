@@ -1,6 +1,7 @@
-from django.contrib.auth.models import User
+from datetime import date
+
 from django.urls import reverse_lazy
-from django.views.generic import ListView, CreateView, UpdateView, DeleteView
+from django.views.generic import ListView, CreateView, UpdateView, DeleteView, DetailView
 from django.contrib.messages.views import SuccessMessageMixin
 from django.db.models import Q
 from .models import FreightRates, LocalCosts, DropOff, RailTariffImport, RailTariffExport
@@ -98,15 +99,40 @@ class FreightRatesDeleteView(SuccessMessageMixin, DeleteView):
     success_url = reverse_lazy('rates:freightrate_list')
     success_message = 'Ставка удалена.'
 
-class Login (SuccessMessageMixin, CreateView):
-    model = User
-    template_name = 'rates/login.html'
-    success_url = reverse_lazy('rates:login')
 
-class Logout (SuccessMessageMixin, DeleteView):
-    model = User
-    template_name = 'rates/logout.html'
-    success_url = reverse_lazy('rates:login')
+class RateDetailView(DetailView):
+    template_name = 'rates/rate_detail.html'
+    list_url = None
+
+    def get_queryset(self):
+        relations = [field.name for field in self.model._meta.fields if field.many_to_one]
+        return super().get_queryset().select_related(*relations)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        rate = self.object
+        fields = []
+        for field in self.model._meta.fields:
+            if field.primary_key:
+                continue
+            value = getattr(rate, field.name)
+            if field.choices:
+                value = getattr(rate, f'get_{field.name}_display')()
+            elif field.name == 'container_size':
+                value = value.size
+            elif field.name == 'container_type':
+                value = value.type
+            elif isinstance(value, date):
+                value = value.strftime('%d.%m.%Y')
+            elif isinstance(value, bool):
+                value = 'Да' if value else 'Нет'
+            fields.append((field.verbose_name, value))
+        context.update(title=self.model._meta.verbose_name, fields=fields, list_url=self.list_url)
+        if isinstance(rate, FreightRates):
+            context.update(calculation=rate.calculation, calculation_currency=rate.currency)
+        elif isinstance(rate, LocalCosts):
+            context['charges'] = rate.line_charges.select_related('currency')
+        return context
 
 
 from django.db.models import Prefetch

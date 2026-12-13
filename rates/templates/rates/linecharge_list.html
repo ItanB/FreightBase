@@ -3,7 +3,7 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h1>Дополнительные сборы линий</h1>
-    <a href="{% url 'rates:linecharge_create' %}{% if filter_params.local_cost %}?local_cost={{ filter_params.local_cost|urlencode }}{% endif %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сбор</a>
+    {% if request.can_edit %}<a href="{% url 'rates:linecharge_create' %}{% if filter_params.local_cost %}?local_cost={{ filter_params.local_cost|urlencode }}{% endif %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сбор</a>{% endif %}
 </div>
 <form method="get" class="row g-2 mb-4">
     {% if filter_params.local_cost %}<input type="hidden" name="local_cost" value="{{ filter_params.local_cost }}">{% endif %}
@@ -25,7 +25,7 @@
 <thead class="table-dark"><tr><th>ID</th><th>Локальные сборы</th><th>Линия</th><th>Агент</th><th>Порт</th><th>Терминал</th><th>Контейнер</th><th>Наименование</th><th>Сумма</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
 <tbody>{% for rate in rates %}
 <tr><td>{{ rate.pk }}</td><td>#{{ rate.local_cost_id }}</td><td>{{ rate.local_cost.line.lines }}</td><td>{{ rate.local_cost.agent.agents }}</td><td>{{ rate.local_cost.port.sea_ports }}</td><td>{{ rate.local_cost.terminal.terminal }}</td><td>{{ rate.local_cost.container_size.size }}/{{ rate.local_cost.container_type.type }}{% if rate.local_cost.container_ownership %} / {{ rate.local_cost.container_ownership }}{% endif %}</td><td>{{ rate.charge_name }}</td><td>{{ rate.charge_amount }} {{ rate.currency.currency }}</td><td>{{ rate.local_cost.valid_from|date:'d.m.Y' }}</td><td>{{ rate.local_cost.valid_to|date:'d.m.Y' }}</td>
-<td><a href="{% url 'rates:linecharge_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:linecharge_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
+<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:linecharge_detail' update_url='rates:linecharge_update' delete_url='rates:linecharge_delete' %}</td></tr>
 {% empty %}<tr><td colspan="12" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
 {% include 'rates/tariff_pagination.html' %}
 {% endblock %}

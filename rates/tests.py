@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
+from django.contrib.auth.models import Group, User
 from django.test import TestCase
 from django.urls import reverse
 
@@ -11,7 +12,51 @@ from .models import (
 )
 
 
-class TariffPagesTests(TestCase):
+class AccessTests(TestCase):
+    def test_login_next_and_logout(self):
+        target = reverse('rates:railimport_list') + '?page=1'
+        login = reverse('rates:login')
+        response = self.client.get(target)
+        self.assertRedirects(response, login + '?next=/freight/railimport_list%3Fpage%3D1')
+        reader = User.objects.create_user('reader', password='test-password')
+        reader.groups.add(Group.objects.get(name='commerce'))
+        response = self.client.post(login, {'username': 'reader', 'password': 'test-password', 'next': target})
+        self.assertRedirects(response, target)
+        self.assertRedirects(self.client.post(reverse('rates:logout')), login)
+        self.assertEqual(self.client.get(reverse('rates:route_calculator')).status_code, 302)
+
+    def test_role_required_and_superuser_allowed(self):
+        user = User.objects.create_user('new')
+        self.client.force_login(user)
+        self.assertEqual(self.client.get(reverse('rates:freightrate_list')).status_code, 403)
+        user.is_superuser = True
+        user.save()
+        self.assertEqual(self.client.get(reverse('rates:freightrate_create')).status_code, 200)
+
+    def test_commerce_cannot_access_write_endpoints(self):
+        reader = User.objects.create_user('reader', is_staff=True)
+        reader.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(reader)
+        urls = [reverse('rates:freight_excel_import'), reverse('rates:freight_excel_template'),
+                reverse('admin:rates_freightrates_add')]
+        for kind in ('freightrate', 'railimport', 'railexport', 'localcosts', 'linecharge', 'exchange_rate', 'dropoff'):
+            urls.append(reverse(f'rates:{kind}_create'))
+            for action in ('update', 'delete'):
+                urls.append(reverse(f'rates:{kind}_{action}', args=[1]))
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 403)
+                self.assertEqual(self.client.post(url).status_code, 403)
+
+
+class LogistTestCase(TestCase):
+    def setUp(self):
+        user = User.objects.create_user('editor')
+        user.groups.add(Group.objects.get(name='logist'))
+        self.client.force_login(user)
+
+
+class TariffPagesTests(LogistTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.line = ShippingLines.objects.create(lines='Тестовая линия')
@@ -39,6 +84,20 @@ class TariffPagesTests(TestCase):
                     valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31))
         cls.rail_import = RailTariffImport.objects.create(**data)
         cls.rail_export = RailTariffExport.objects.create(**data)
+
+    def test_commerce_reads_tariffs_without_edit_links(self):
+        reader = User.objects.create_user('reader')
+        reader.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(reader)
+        for kind, rate in [('railimport', self.rail_import), ('railexport', self.rail_export),
+                           ('localcosts', self.local), ('linecharge', self.local.line_charges.get())]:
+            with self.subTest(kind=kind):
+                listing = self.client.get(reverse(f'rates:{kind}_list'))
+                detail = reverse(f'rates:{kind}_detail', args=[rate.pk])
+                self.assertContains(listing, detail)
+                for path in ('/create/', '/edit/', '/delete/'):
+                    self.assertNotContains(listing, path)
+                self.assertContains(self.client.get(detail), 'К списку')
 
     def test_lists_display_correct_models_and_related_data(self):
         local = self.client.get(reverse('rates:localcosts_list'))
@@ -202,7 +261,7 @@ class TariffPagesTests(TestCase):
             self.assertEqual(response.status_code, 200)
 
 
-class FreightCalculationTests(TestCase):
+class FreightCalculationTests(LogistTestCase):
     @classmethod
     def setUpTestData(cls):
         from .models import ExchangeRate, FreightRates, FreightTerm
@@ -245,6 +304,29 @@ class FreightCalculationTests(TestCase):
             valid_from=date(2026, 3, 1), valid_to=date(2026, 6, 30), freight_rate=1000,
             currency=cls.usd, pol=cls.port, pod=cls.pod, city=cls.city,
             freight_terms_in_pol=cls.terms['FI'], freight_terms_in_pod=cls.terms['FO'])
+
+    def test_read_only_freight_card_for_both_roles(self):
+        self.freight.comments = 'Особые условия перевозки'
+        self.freight.save()
+        url = reverse('rates:freightrate_detail', args=[self.freight.pk])
+        for role in ('logist', 'commerce'):
+            with self.subTest(role=role):
+                user = User.objects.create_user(role)
+                user.groups.add(Group.objects.get(name=role))
+                self.client.force_login(user)
+                listing = self.client.get(reverse('rates:freightrate_list'))
+                self.assertContains(listing, url)
+                if role == 'commerce':
+                    self.assertNotContains(listing, 'Загрузить Excel')
+                    self.assertNotContains(listing, '/edit/')
+                detail = self.client.get(url, {'page': 2})
+                self.assertContains(detail, 'Особые условия перевозки')
+                self.assertContains(detail, '1325.00')
+                self.assertContains(detail, '/freight/?page=2')
+                self.assertNotContains(detail, 'Сохранить')
+                self.assertEqual(self.client.post(url).status_code, 405 if role == 'logist' else 403)
+        response = self.client.post(reverse('rates:route_calculator'), self.route_params(action='recalculate'))
+        self.assertContains(response, url)
 
     def fresh(self):
         from .models import FreightRates

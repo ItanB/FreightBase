@@ -3,7 +3,7 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h1>Стоимость Drop-off</h1>
-    <a href="{% url 'rates:dropoff_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить стоимость</a>
+    {% if request.can_edit %}<a href="{% url 'rates:dropoff_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить стоимость</a>{% endif %}
 </div>
 <form method="get" class="row g-2 mb-4">
     <div class="col-md-3"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ filter_params.q }}"></div>
@@ -22,7 +22,7 @@
 <thead class="table-dark"><tr><th>ID</th><th>Линия</th><th>Город</th><th>Контейнер</th><th>Стоимость Drop-off</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
 <tbody>{% for rate in rates %}
 <tr><td>{{ rate.pk }}</td><td>{{ rate.line.lines }}</td><td>{{ rate.city.name }}</td><td>{{ rate.container_size.size }}/{{ rate.container_type.type }}{% if rate.container_ownership %} / {{ rate.container_ownership }}{% endif %}</td><td>{{ rate.drop_off_cost }} {% if rate.currency %}{{ rate.currency.currency }}{% else %}<span class="text-danger">(валюта не указана)</span>{% endif %}</td><td>{{ rate.valid_from|date:'d.m.Y' }}</td><td>{{ rate.valid_to|date:'d.m.Y' }}</td>
-<td><a href="{% url 'rates:dropoff_update' rate.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a> <a href="{% url 'rates:dropoff_delete' rate.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a></td></tr>
+<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:dropoff_detail' update_url='rates:dropoff_update' delete_url='rates:dropoff_delete' %}</td></tr>
 {% empty %}<tr><td colspan="8" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
 {% include 'rates/tariff_pagination.html' %}
 {% endblock %}

@@ -14,6 +14,7 @@
     <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
         <div class="container-fluid">
             <a class="navbar-brand" href="{% url 'rates:freightrate_list' %}">Логистика</a>
+            {% if user.is_authenticated %}
             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
                 <span class="navbar-toggler-icon"></span>
             </button>
@@ -28,8 +29,14 @@
                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:railimport_list' %}">Ж/Д импорт</a></li>
                     <li class="nav-item"><a class="nav-link" href="{% url 'rates:railexport_list' %}">Ж/Д экспорт</a></li>
                 </ul>
+                <form method="post" action="{% url 'rates:logout' %}" class="d-flex gap-2 align-items-center">
+                    {% csrf_token %}
+                    <span class="navbar-text">{{ user.username }}</span>
+                    <button class="btn btn-outline-light btn-sm">Выйти</button>
+                </form>
 
             </div>
+            {% endif %}
         </div>
     </nav>
 

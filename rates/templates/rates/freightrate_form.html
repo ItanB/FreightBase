@@ -21,12 +21,6 @@
 <a href="{% url 'rates:freightrate_list' %}" class="btn btn-secondary">Отмена</a>
 </form>
 {% if calculation %}
-<div class="card mt-4"><div class="card-header"><strong>Расчёт по данным формы</strong></div><div class="card-body">
-<p class="text-muted">После изменения полей нажмите «Рассчитать без сохранения», чтобы обновить расчёт. Значения в таблице приведены к валюте фрахта.</p>
-{% if calculation.warnings %}<div class="alert alert-warning"><strong>Частичный итог — требуются уточнения:</strong><ul class="mb-0">{% for warning in calculation.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>{% endif %}
-<div class="table-responsive"><table class="table table-striped"><thead><tr><th>Компонент</th><th>Сумма, {{ calculation_currency.currency }}</th><th>Источник</th></tr></thead><tbody>
-{% for item in calculation.items %}<tr><td>{{ item.name }}</td><td>{{ item.amount|floatformat:2 }}</td><td>{{ item.source }}</td></tr>{% endfor %}
-<tr><th>{% if calculation.partial %}Частичный итог{% else %}Итого{% endif %}</th><th>{{ calculation.total|floatformat:2 }}</th><td>{{ calculation_currency.currency }}</td></tr></tbody></table></div>
-</div></div>
+{% include 'rates/includes/freight_calculation.html' %}
 {% else %}<p class="text-muted mt-4">Заполните обязательные поля и нажмите «Рассчитать без сохранения», чтобы увидеть состав суммы.</p>{% endif %}
 {% endblock %}

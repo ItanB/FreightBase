@@ -32,6 +32,27 @@ SECRET_KEY = os.getenv(
 # На Layero: не задавайте — по умолчанию False.
 DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 'yes')
 
+if DEBUG:
+    # Локальная разработка: runserver сам раздаёт статику, манифест не нужен.
+    STORAGES = {
+        'default': {
+            'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        },
+        'staticfiles': {
+            'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+        },
+    }
+else:
+    # Production (Layero): WhiteNoise + компрессия/манифест.
+    STORAGES = {
+        'default': {
+            'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        },
+        'staticfiles': {
+            'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+        },
+    }
+
 # Список разрешённых хостов.
 # Пробелы после запятых обрезаются через strip(), пустые элементы отбрасываются.
 ALLOWED_HOSTS = [
@@ -81,6 +102,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'rates.access.RatesAccessMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -155,17 +177,14 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # В Django 5.1+ настройка STATICFILES_STORAGE удалена.
 # Замена — словарь STORAGES (см. release notes Django 4.2 / 5.1).
-STORAGES = {
-    'default': {
-        'BACKEND': 'django.core.files.storage.FileSystemStorage',
-    },
-    'staticfiles': {
-        'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
-    },
-}
+
 
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+LOGIN_URL = 'rates:login'
+LOGIN_REDIRECT_URL = 'rates:freightrate_list'
+LOGOUT_REDIRECT_URL = 'rates:login'

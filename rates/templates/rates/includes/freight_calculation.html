@@ -1,0 +1,7 @@
+<div class="card mt-4"><div class="card-header"><strong>{% if readonly %}Состав ставки{% else %}Расчёт по данным формы{% endif %}</strong></div><div class="card-body">
+<p class="text-muted">{% if not readonly %}После изменения полей нажмите «Рассчитать без сохранения», чтобы обновить расчёт. {% endif %}Значения в таблице приведены к валюте фрахта.</p>
+{% if calculation.warnings %}<div class="alert alert-warning"><strong>Частичный итог — требуются уточнения:</strong><ul class="mb-0">{% for warning in calculation.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>{% endif %}
+<div class="table-responsive"><table class="table table-striped"><thead><tr><th>Компонент</th><th>Сумма, {{ calculation_currency.currency }}</th><th>Источник</th></tr></thead><tbody>
+{% for item in calculation.items %}<tr><td>{{ item.name }}</td><td>{{ item.amount|floatformat:2 }}</td><td>{{ item.source }}</td></tr>{% endfor %}
+<tr><th>{% if calculation.partial %}Частичный итог{% else %}Итого{% endif %}</th><th>{{ calculation.total|floatformat:2 }}</th><td>{{ calculation_currency.currency }}</td></tr></tbody></table></div>
+</div></div>
