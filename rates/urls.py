@@ -73,7 +73,7 @@ urlpatterns = [
     path('freight/logout', LogoutView.as_view(), name='logout'),
 ]
 
-for kind in ('localcosts', 'dropoff', 'railimport', 'railexport', 'schedule'):
+for kind in ('localcosts', 'linecharge', 'dropoff', 'railimport', 'railexport', 'schedule'):
     urlpatterns += [
         path(f'{kind}/import/', excel_import, {'kind': kind}, name=f'{kind}_excel_import'),
         path(f'{kind}/import/template/', excel_template, {'kind': kind}, name=f'{kind}_excel_template'),

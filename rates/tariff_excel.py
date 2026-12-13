@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 
 from .excel_import import Directory, normal, read_amount, read_bool, read_date, text
-from .models import (Currencies, DropOff, LocalCosts, Operator, RailStations,
+from .models import (Currencies, DropOff, LocalCostLineCharge, LocalCosts, Operator, RailStations,
                      RailTariffExport, RailTariffImport, VesselSchedule)
 
 
@@ -18,7 +18,8 @@ class ImportSpec:
 
     @property
     def columns(self):
-        labels = {'pol': 'POL', 'pod': 'POD'}
+        labels = {'pol': 'POL', 'pod': 'POD', 'local_cost': 'ID локальных сборов',
+                  'charge_amount': 'Сумма сбора'}
         return [(key, labels.get(key, self.model._meta.get_field(key).verbose_name),
                  key != 'container_ownership') for key in self.fields]
 
@@ -33,6 +34,12 @@ SPECS = {
         LocalCosts, 'Локальные сборы', PERIOD + ('line', 'agent', 'port', 'terminal') + CONTAINER +
         ('conversion', 'thc', 'currency_thc', 'thc_3d_cat', 'currency_thc_3d_cat'),
         'Агент должен относиться к линии, терминал — к порту. Конвертация — число от 0 до 100 (5 означает 5%).',
+    ),
+    'linecharge': ImportSpec(
+        LocalCostLineCharge, 'Дополнительные сборы линий',
+        ('local_cost', 'charge_name', 'charge_amount', 'currency'),
+        'Возьмите ID из первого столбца раздела «Локальные сборы». Для каждого сбора заполните отдельную '
+        'строку. Сумму укажите без валюты. Другая сумма или валюта создаст новый сбор, а не заменит старый.',
     ),
     'dropoff': ImportSpec(
         DropOff, 'Drop-off', PERIOD + ('line', 'city') + CONTAINER + ('drop_off_cost', 'currency'),
@@ -64,9 +71,21 @@ def read_weight(value):
 class TariffDirectory(Directory):
     def __init__(self, spec):
         super().__init__()
+        self.local_costs = {}
         if 'operator' in spec.fields:
             self.operators = list(Operator.objects.all())
             self.stations = list(RailStations.objects.all())
+
+    def local_cost(self, value):
+        raw = text(value)
+        if not (raw.isascii() and raw.isdecimal() and len(raw) <= 19 and 0 < int(raw) < 2**63):
+            raise ValueError('ID локальных сборов: укажите целое положительное число.')
+        pk = int(raw)
+        if pk not in self.local_costs:
+            self.local_costs[pk] = LocalCosts.objects.only('pk').filter(pk=pk).first()
+        if self.local_costs[pk] is None:
+            raise ValueError(f'Запись локальных сборов с ID {pk} не найдена.')
+        return self.local_costs[pk]
 
     def prepare(self, spec, columns, row):
         # Resolve dependent references (agent, terminal, station) in template order,
@@ -85,6 +104,8 @@ class TariffDirectory(Directory):
                 data[key] = read_amount(value, label)
             elif field.related_model is Currencies:
                 data[key] = self.find(self.currencies, value, 'currency', label)
+            elif key == 'local_cost':
+                data[key] = self.local_cost(value)
             elif key == 'line':
                 data[key] = self.find(self.lines, value, 'lines', label)
             elif key == 'agent':
@@ -122,7 +143,10 @@ class TariffDirectory(Directory):
 
 def split_values(obj):
     """Separate the business key from amounts/availability that must not be overwritten."""
-    if isinstance(obj, VesselSchedule):
+    if isinstance(obj, LocalCostLineCharge):
+        # A local tariff may contain multiple components with the same name.
+        keys = ('local_cost', 'charge_name', 'charge_amount', 'currency')
+    elif isinstance(obj, VesselSchedule):
         keys = ('line', 'vessel', 'pol', 'pod', 'etd')
     else:
         keys = obj._meta.unique_together[0]
@@ -166,7 +190,7 @@ def import_tariffs(rows, spec):
             existing = list(spec.model.objects.filter(**lookup).order_by().values(*values))
             if not existing:
                 pending.append(obj)
-            elif values in existing:
+            elif not values or values in existing:
                 duplicates.append(number)
             else:
                 raise ValueError('Запись с другими значениями уже есть в базе. Измените её вручную.')

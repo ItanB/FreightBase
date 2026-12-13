@@ -8,7 +8,7 @@ from django.test import TestCase
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import (Agents, Cities, ContainerSizesTypes, Currencies, DropOff, LocalCosts,
+from .models import (Agents, Cities, ContainerSizesTypes, Currencies, DropOff, LocalCostLineCharge, LocalCosts,
                      Operator, Ports, RailStations, RailTariffExport, RailTariffImport,
                      ShippingLines, Terminals, VesselSchedule)
 
@@ -111,9 +111,38 @@ class TariffExcelTests(TestCase):
         self.assertContains(self.upload('dropoff', [changed], omit_ownership=True), 'уже есть в базе')
         self.assertEqual(model.objects.get().drop_off_cost, 150)
 
+    def test_linecharge_template_and_multiple_charges_for_one_tariff(self):
+        url = reverse('rates:linecharge_excel_import')
+        self.assertContains(self.client.get(reverse('rates:linecharge_list')), url)
+        self.assertContains(self.client.get(url), reverse('rates:linecharge_excel_template'))
+        self.upload('localcosts', [self.examples['localcosts'][1]])
+        local = LocalCosts.objects.get()
+        row = [local.pk, 'Оформление', '125,50', 'usd']
+        rows = [row, [str(local.pk), 'Доставка', 700, 'RUB'], row]
+        result = self.upload('linecharge', rows).context['result']
+        self.assertEqual(result, {'created': 2, 'duplicates': [4], 'errors': []})
+        result = self.upload('linecharge', rows).context['result']
+        self.assertEqual(result, {'created': 0, 'duplicates': [2, 3, 4], 'errors': []})
+        self.assertEqual(local.line_charges.count(), 2)
+        charge = local.line_charges.get(charge_name='Оформление')
+        self.assertEqual(charge.charge_amount, Decimal('125.50'))
+        self.assertEqual(charge.currency.currency, 'USD')
+
+    def test_bad_linecharge_rows_abort_import(self):
+        self.upload('localcosts', [self.examples['localcosts'][1]])
+        pk = LocalCosts.objects.get().pk
+        rows = [[pk, 'Сбор', 10, 'USD'], [pk + 1, 'Сбор', 10, 'USD'],
+                ['9' * 25, 'Сбор', 1, 'USD'], [1.25, 'Сбор', 10, 'USD'],
+                [pk, ' ', 10, 'USD'], [pk, 'Сбор', -1, 'USD'],
+                [pk, 'Сбор', 1, 'XYZ'], [pk, 'Сбор', '=2+2', 'USD']]
+        result = self.upload('linecharge', rows).context['result']
+        self.assertEqual([n for n, _ in result['errors']], list(range(3, 10)))
+        self.assertEqual(result['created'], 0)
+        self.assertFalse(LocalCostLineCharge.objects.exists())
+
     def test_commerce_cannot_import_or_download_templates(self):
         self.client.force_login(User.objects.get(username='commerce'))
-        for kind in self.examples:
+        for kind in (*self.examples, 'linecharge'):
             with self.subTest(kind=kind):
                 url = reverse(f'rates:{kind}_excel_import')
                 self.assertNotContains(self.client.get(reverse(f'rates:{kind}_list')), url)
