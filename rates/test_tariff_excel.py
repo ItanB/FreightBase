@@ -1,6 +1,8 @@
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+from unittest.mock import patch
+from zipfile import ZipFile
 
 from django.contrib.auth.models import Group, User
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -79,6 +81,53 @@ class TariffExcelTests(TestCase):
         self.assertEqual(RailTariffExport.objects.get().rate, Decimal('35000.25'))
         self.assertTrue(VesselSchedule.objects.get().space_available)
         self.assertFalse(VesselSchedule.objects.get().containers_available)
+
+    def test_exports_use_upload_templates_and_round_trip(self):
+        for kind, (_, row) in self.examples.items():
+            self.upload(kind, [row])
+        self.upload('linecharge', [[LocalCosts.objects.get().pk, 'Оформление', '125,50', 'USD']])
+        response = self.client.get(reverse('rates:all_excel_export'))
+        with ZipFile(BytesIO(b''.join(response.streaming_content))) as archive:
+            self.assertEqual(len(archive.namelist()), 7)
+            for kind in ('freight', *self.examples, 'linecharge'):
+                with self.subTest(kind=kind):
+                    name = 'freightrate' if kind == 'freight' else kind
+                    url = reverse(f'rates:{kind}_excel_export')
+                    self.assertContains(self.client.get(reverse(f'rates:{name}_list')), url)
+                    template = self.client.get(reverse(f'rates:{kind}_excel_template'))
+                    headers = next(load_workbook(BytesIO(template.content)).active.values)
+                    data = self.client.get(url).content
+                    rows = list(load_workbook(BytesIO(data)).active.values)
+                    self.assertEqual(rows[0], headers)
+                    archived = archive.read(f'{kind}.xlsx')
+                    self.assertEqual(list(load_workbook(BytesIO(archived)).active.values), rows)
+                    if kind == 'freight':
+                        self.assertEqual(len(rows), 1)  # Empty section retains the headers.
+                        continue
+                    upload = SimpleUploadedFile('export.xlsx', data)
+                    result = self.client.post(reverse(f'rates:{kind}_excel_import'), {'excel_file': upload})
+                    self.assertEqual(result.context['result'], {'created': 0, 'duplicates': [2], 'errors': []})
+
+    def test_large_export_splits_at_import_limit_without_losing_rows(self):
+        row = self.examples['schedule'][1]
+        self.upload('schedule', [[row[0], name, *row[2:]] for name in ['A', 'B', 'C']])
+        with patch('rates.excel_export.MAX_ROWS', 2):
+            response = self.client.get(reverse('rates:schedule_excel_export'))
+        with ZipFile(BytesIO(b''.join(response.streaming_content))) as archive:
+            self.assertEqual(len(archive.namelist()), 2)
+            vessels = []
+            for filename in archive.namelist():
+                sheet = load_workbook(BytesIO(archive.read(filename))).active
+                vessels.extend(row[1] for row in list(sheet.values)[1:])
+            self.assertEqual(vessels, ['A', 'B', 'C'])
+
+    def test_bulk_exports_require_logist(self):
+        self.client.force_login(User.objects.get(username='commerce'))
+        self.assertNotContains(self.client.get(reverse('rates:freightrate_list')), 'Выгрузить Excel')
+        for kind in ('all', 'freight', *self.examples, 'linecharge'):
+            self.assertEqual(self.client.get(reverse(f'rates:{kind}_excel_export')).status_code, 403)
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse('rates:all_excel_export')).status_code, 302)
 
     def test_invalid_rows_abort_entire_workbook(self):
         invalid = {

@@ -5,7 +5,7 @@
   <h1>Расписание судозаходов</h1>
   {% if request.can_edit %}
   <div class="d-flex gap-2 flex-wrap">
-    <a href="{% url 'rates:schedule_excel_import' %}" class="btn btn-outline-primary"><i class="fas fa-file-excel"></i> Загрузить Excel</a>
+    {% include 'rates/includes/excel_actions.html' with import_url='rates:schedule_excel_import' export_url='rates:schedule_excel_export' %}
     <a href="{% url 'rates:schedule_create' %}" class="btn btn-primary">+ Добавить судозаход</a>
   </div>
   {% endif %}

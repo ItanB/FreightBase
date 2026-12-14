@@ -43,7 +43,7 @@ class FreightRatesListView(ListView):
         date_to = self.request.GET.get('date_to')
         if date_to:
             queryset = queryset.filter(valid_to__lte=date_to)
-        return queryset.order_by('-valid_from')
+        return queryset.order_by('-valid_from', '-pk')
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -175,9 +175,6 @@ class FilteredTariffListView(ListView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['filter_params'] = self.request.GET
-        params = self.request.GET.copy()
-        params.pop('page', None)
-        context['pagination_query'] = params.urlencode()
         context['ports'] = Ports.objects.order_by('sea_ports', 'country')
         return context
 
@@ -448,11 +445,6 @@ class ExchangeRateListView(ListView):
 
     def get_queryset(self):
         return super().get_queryset().select_related('from_currency', 'to_currency')
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['pagination_query'] = ''
-        return context
 
 
 class ExchangeRateCreateView(TariffFormViewMixin, CreateView):

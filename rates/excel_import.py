@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -54,17 +55,30 @@ def text(value):
     return str(value).strip()
 
 
-def template_bytes(columns=COLUMNS, title='Ставки'):
-    book = Workbook()
-    sheet = book.active
-    sheet.title = title.replace('/', '')
-    sheet.append([title for _, title, _ in columns])
+def template_bytes(columns=COLUMNS, title='Ставки', rows=()):
+    """Use the same sheet layout for empty templates and populated exports."""
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet(title.replace('/', ''))
     sheet.freeze_panes = 'A2'
-    for i, (_, title, required) in enumerate(columns, 1):
-        cell = sheet.cell(1, i)
+    headers = []
+    for i, (_, label, required) in enumerate(columns, 1):
+        cell = WriteOnlyCell(sheet, value=label)
         cell.font = Font(bold=True, color='FFFFFF')
         cell.fill = PatternFill('solid', fgColor='1F4E78' if required else '54708F')
-        sheet.column_dimensions[get_column_letter(i)].width = max(16, min(32, len(title) + 3))
+        sheet.column_dimensions[get_column_letter(i)].width = max(16, min(32, len(label) + 3))
+        headers.append(cell)
+    sheet.append(headers)
+    for row in rows:
+        cells = []
+        for value in row:
+            cell = WriteOnlyCell(sheet, value=value)
+            if isinstance(value, str):
+                # Keep text (including leading '=' and Excel error literals) verbatim, never as formulas.
+                cell.data_type = 's'
+            elif isinstance(value, date):
+                cell.number_format = 'DD.MM.YYYY'
+            cells.append(cell)
+        sheet.append(cells)
     output = BytesIO()
     book.save(output)
     return output.getvalue()

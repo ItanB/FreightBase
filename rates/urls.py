@@ -1,6 +1,8 @@
 from django.contrib.auth.views import LoginView, LogoutView
-from . import models
 from django.urls import path
+
+from . import models
+from .excel_export import excel_export
 from .views import (
     FreightRatesListView, FreightRatesCreateView, excel_import, excel_template,
     route_calculator, RateDetailView,
@@ -27,6 +29,8 @@ urlpatterns = [
     path('schedule/<int:pk>/delete/', ScheduleDeleteView.as_view(), name='schedule_delete'),
     path('calculator/', route_calculator, name='route_calculator'),
     path('freight/create/', FreightRatesCreateView.as_view(), name='freightrate_create'),
+    path('export/all/', excel_export, name='all_excel_export'),
+    path('freight/export/', excel_export, {'kind': 'freight'}, name='freight_excel_export'),
     path('freight/import/', excel_import, name='freight_excel_import'),
     path('freight/import/template/', excel_template, name='freight_excel_template'),
     path('freight/<int:pk>/', RateDetailView.as_view(
@@ -75,6 +79,7 @@ urlpatterns = [
 
 for kind in ('localcosts', 'linecharge', 'dropoff', 'railimport', 'railexport', 'schedule'):
     urlpatterns += [
+        path(f'{kind}/export/', excel_export, {'kind': kind}, name=f'{kind}_excel_export'),
         path(f'{kind}/import/', excel_import, {'kind': kind}, name=f'{kind}_excel_import'),
         path(f'{kind}/import/template/', excel_template, {'kind': kind}, name=f'{kind}_excel_template'),
     ]

@@ -562,6 +562,49 @@ class FreightCalculationTests(LogistTestCase):
         values.update(overrides)
         return [values.get(key) for key, _, _ in COLUMNS]
 
+    def test_freight_pagination_preserves_filters_and_exports_all_pages(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from .models import FreightRates
+
+        for day in range(1, 26):
+            rate = self.fresh()
+            rate.pk = None
+            rate.valid_to = date(2026, 6, day)
+            rate.save()
+        url = reverse('rates:freightrate_list')
+        filters = {'line': self.line.pk, 'pol': self.port.pk, 'q': 'POL'}
+        listing = self.client.get(url, filters)
+        self.assertContains(listing, 'Страница 1 из 2')
+        self.assertContains(listing, f'line={self.line.pk}&amp;pol={self.port.pk}&amp;q=POL&amp;page=2')
+        second = self.client.get(url, dict(filters, page=2))
+        self.assertContains(second, 'Страница 2 из 2')
+        self.assertContains(second, 'q=POL&amp;page=1')
+        self.assertEqual([rate.pk for rate in second.context['rates']], [self.freight.pk])
+        export = self.client.get(reverse('rates:freight_excel_export'), {'page': 2, 'q': 'missing'})
+        sheet = load_workbook(BytesIO(export.content)).active
+        self.assertEqual(len(list(sheet.values)), 27)
+        self.assertEqual(FreightRates.objects.count(), 26)
+
+    def test_freight_export_text_is_not_a_formula_and_reimports(self):
+        from io import BytesIO
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from openpyxl import load_workbook
+        self.freight.agent = self.agent1
+        self.freight.terminal = self.terminal1
+        self.freight.comments = '=1+2'
+        self.freight.save()
+        data = self.client.get(reverse('rates:freight_excel_export')).content
+        sheet = load_workbook(BytesIO(data)).active
+        cells = dict(zip((cell.value for cell in sheet[1]), sheet[2]))
+        self.assertEqual(cells['Комментарий'].data_type, 's')
+        self.assertEqual(cells['Комментарий'].value, '=1+2')
+        self.assertEqual(cells['Ставка фрахта'].value, 1000)
+        response = self.client.post(reverse('rates:freight_excel_import'), {
+            'excel_file': SimpleUploadedFile('freight.xlsx', data),
+        })
+        self.assertEqual(response.context['result'], {'created': 0, 'errors': [], 'duplicates': [2]})
+
     def test_excel_import_and_duplicate_skip_with_calculation(self):
         from .models import FreightRates
         LocalCosts.objects.update(container_ownership='COC')
