@@ -742,7 +742,7 @@ class FreightCalculationTests(LogistTestCase):
         create = reverse('rates:schedule_create')
         data = dict(line=self.line.pk, vessel='Восток', pol=self.port.pk, pod=self.pod.pk,
                     cut_off='2026-03-03', etd='2026-03-05', eta='2026-03-16',
-                    space_available='True', containers_available='False')
+                    space_available='1', containers_available='0')
         invalid = self.client.post(create, dict(data, cut_off='2026-03-06', eta='2026-03-04'))
         self.assertContains(invalid, 'Cut-off не может быть позже')
         self.assertContains(invalid, 'Приход не может быть раньше')
@@ -756,7 +756,7 @@ class FreightCalculationTests(LogistTestCase):
         self.assertContains(self.client.get(listing, {'date_from': '2026-03-06'}), 'Нет записей')
         update = reverse('rates:schedule_update', args=[sailing.pk])
         delete = reverse('rates:schedule_delete', args=[sailing.pk])
-        self.assertContains(self.client.get(update), 'value="False" selected')
+        self.assertContains(self.client.get(update), 'value="0" selected')
         self.assertRedirects(self.client.post(update, dict(data, vessel='Запад')), listing)
         reader = User.objects.create_user('reader')
         reader.groups.add(Group.objects.get(name='commerce'))
@@ -768,6 +768,39 @@ class FreightCalculationTests(LogistTestCase):
         self.client.force_login(User.objects.get(username='editor'))
         self.assertRedirects(self.client.post(delete), listing)
         self.assertFalse(VesselSchedule.objects.exists())
+
+    def test_schedule_terminals_limits_and_comments(self):
+        create = reverse('rates:schedule_create')
+        destination = Terminals.objects.create(port=self.pod, terminal='Причал прибытия')
+        form = self.client.get(create)
+        self.assertContains(form, f'data-port="{destination.port_id}"')
+        for label in ('Меньше 100', 'Меньше 50', 'Меньше 20'):
+            self.assertContains(form, label, count=2)
+        data = dict(line=self.line.pk, vessel='Маяк', pol=self.port.pk, pod=self.pod.pk,
+                    cut_off='2026-03-03', etd='2026-03-05', eta='2026-03-16',
+                    space_available=100, containers_available=20, comments='Только по заявке',
+                    departure_terminal=self.terminal1.pk, arrival_terminal=destination.pk)
+        wrong = self.client.post(create, dict(data, departure_terminal=destination.pk,
+                                               arrival_terminal=self.terminal1.pk))
+        self.assertContains(wrong, 'не относится к POL')
+        self.assertContains(wrong, 'не относится к POD')
+        self.assertFalse(VesselSchedule.objects.exists())
+        self.assertRedirects(self.client.post(create, data), reverse('rates:schedule_list'))
+        sailing = VesselSchedule.objects.get()
+        for url in (reverse('rates:schedule_list'), reverse('rates:schedule_detail', args=[sailing.pk])):
+            response = self.client.get(url)
+            for value in ('Только по заявке', 'Меньше 100', 'Меньше 20', 'Причал прибытия', self.terminal1.terminal):
+                self.assertContains(response, value)
+        url = reverse('rates:route_calculator')
+        response = self.client.get(url, self.route_params())
+        self.assertContains(response, 'Меньше 100')
+        self.assertContains(response, 'Меньше 20')
+        for terminal, expected in [(self.terminal1, [sailing]), (self.terminal2, []), (destination, [sailing]),
+                                   (Terminals.objects.create(port=self.pod, terminal='Причал 2'), [])]:
+            self.freight.terminal = terminal
+            self.freight.save()
+            response = self.client.get(url, self.route_params())
+            self.assertEqual(response.context['rows'][0]['sailings'], expected)
 
     def test_rail_requires_exact_arrival_terminal(self):
         rail = self.make_rail()
@@ -803,7 +836,7 @@ class FreightCalculationTests(LogistTestCase):
                     etd=date(2026, 3, 1), eta=date(2026, 7, 20), space_available=True,
                     containers_available=False)
         later = VesselSchedule.objects.create(vessel='Б', **dict(data, etd=date(2026, 6, 30),
-                                                                  space_available=False, containers_available=True))
+                                                                  space_available=50, containers_available=True))
         first = VesselSchedule.objects.create(vessel='А', **data)
         for i, changes in enumerate([{'line': ShippingLines.objects.create(lines='Другая')},
                                      {'pol': self.pod}, {'pod': self.port},
@@ -819,7 +852,7 @@ class FreightCalculationTests(LogistTestCase):
         headers, values = list(load_workbook(BytesIO(export.content)).active.values)
         result = dict(zip(headers, values))
         self.assertEqual(result['Судно'], 'А\nБ')
-        self.assertEqual(result['Места'], 'Да\nНет')
+        self.assertEqual(result['Места'], 'Да\nМеньше 50')
         self.assertEqual(result['Контейнеры'], 'Нет\nДа')
         self.assertEqual(result['Выход (ETD)'], '01.03.2026\n30.06.2026')
 

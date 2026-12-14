@@ -108,6 +108,37 @@ class TariffExcelTests(TestCase):
                     result = self.client.post(reverse(f'rates:{kind}_excel_import'), {'excel_file': upload})
                     self.assertEqual(result.context['result'], {'created': 0, 'duplicates': [2], 'errors': []})
 
+    def test_schedule_optional_fields_and_legacy_columns(self):
+        row = self.examples['schedule'][1]
+        template = self.client.get(reverse('rates:schedule_excel_template'))
+        book = load_workbook(BytesIO(template.content))
+        book.active.delete_cols(10, 3)
+        book.active.append(row)
+        stream = BytesIO()
+        book.save(stream)
+        url = reverse('rates:schedule_excel_import')
+        result = self.client.post(url, {'excel_file': SimpleUploadedFile('legacy.xlsx', stream.getvalue())})
+        self.assertEqual(result.context['result']['created'], 1)
+        old = VesselSchedule.objects.get()
+        self.assertIsNone(old.arrival_terminal_id)
+        self.assertIsNone(old.departure_terminal_id)
+        self.assertEqual(old.comments, '')
+        new = [row[0], 'Судно 2', 'меньше 50', '<20', *row[4:]]
+        invalid = self.upload('schedule', [new + ['Другой', 'Причал']])
+        self.assertEqual(invalid.context['result']['created'], 0)
+        imported = self.upload('schedule', [new + ['Причал', 'Другой', 'Подтвердить заранее']])
+        self.assertEqual(imported.context['result']['created'], 1)
+        data = self.client.get(reverse('rates:schedule_excel_export')).content
+        sheet = load_workbook(BytesIO(data)).active
+        values = dict(zip((c.value for c in sheet[1]), (c.value for c in sheet[3])))
+        self.assertEqual(values['Наличие мест'], 'Меньше 50')
+        self.assertEqual(values['Наличие контейнеров'], 'Меньше 20')
+        self.assertEqual(values['Терминал отправления'], 'Причал (Порт)')
+        self.assertEqual(values['Терминал прибытия'], 'Другой (Прибытие)')
+        self.assertEqual(values['Комментарии'], 'Подтвердить заранее')
+        duplicate = self.client.post(url, {'excel_file': SimpleUploadedFile('roundtrip.xlsx', data)})
+        self.assertEqual(duplicate.context['result'], {'created': 0, 'duplicates': [2, 3], 'errors': []})
+
     def test_large_export_splits_at_import_limit_without_losing_rows(self):
         row = self.examples['schedule'][1]
         self.upload('schedule', [[row[0], name, *row[2:]] for name in ['A', 'B', 'C']])

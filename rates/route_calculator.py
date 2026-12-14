@@ -76,6 +76,17 @@ def container_key(rate):
     ))
 
 
+def terminals_match(freight, sailing):
+    """Only reject explicit conflicts on the same leg; legacy schedules lack terminals."""
+    if not freight.terminal_id:
+        return True
+    if freight.terminal.port_id == freight.pod_id:
+        return sailing.arrival_terminal_id in (None, freight.terminal_id)
+    if freight.terminal.port_id == freight.pol_id:
+        return sailing.departure_terminal_id in (None, freight.terminal_id)
+    return False
+
+
 def build_routes(search, options=None):
     pol, pod, city, on_date = search['pol'], search['pod'], search['city'], search['date']
     container = search.get('container')
@@ -116,7 +127,7 @@ def build_routes(search, options=None):
         arrival = freight.terminal if freight.terminal_id and freight.terminal.port_id == freight.pod_id else None
         key = (freight.pod_id, arrival.pk if arrival else None, container_key(freight))
         sailings = [s for s in schedules.get((freight.shipping_line_id, freight.pod_id), ())
-                    if s.etd <= freight.valid_to]
+                    if s.etd <= freight.valid_to and terminals_match(freight, s)]
         matches = rails.get(key, []) or [None]
         for rail in matches:
             if len(rows) >= MAX_ROWS:

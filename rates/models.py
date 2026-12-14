@@ -1080,15 +1080,32 @@ class ExchangeRate(models.Model):
 
 
 class VesselSchedule(models.Model):
+    class Availability(models.IntegerChoices):
+        # Preserve the existing BooleanField values (1/0) when upgrading SQLite.
+        YES = 1, 'Да'
+        NO = 0, 'Нет'
+        UNDER_100 = 100, 'Меньше 100'
+        UNDER_50 = 50, 'Меньше 50'
+        UNDER_20 = 20, 'Меньше 20'
+
     line = models.ForeignKey(ShippingLines, on_delete=models.PROTECT, verbose_name='Линия')
     vessel = models.CharField(max_length=255, verbose_name='Судно')
-    space_available = models.BooleanField('Наличие мест')
-    containers_available = models.BooleanField('Наличие контейнеров')
+    space_available = models.PositiveSmallIntegerField('Наличие мест', choices=Availability.choices)
+    containers_available = models.PositiveSmallIntegerField('Наличие контейнеров', choices=Availability.choices)
     pol = models.ForeignKey(Ports, on_delete=models.PROTECT, related_name='departures', verbose_name='Порт отправления (POL)')
+    departure_terminal = models.ForeignKey(
+        Terminals, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='departures', verbose_name='Терминал отправления',
+    )
     cut_off = models.DateField('Дата cut-off')
     etd = models.DateField('Дата выхода (ETD)')
     pod = models.ForeignKey(Ports, on_delete=models.PROTECT, related_name='arrivals', verbose_name='Порт назначения (POD)')
+    arrival_terminal = models.ForeignKey(
+        Terminals, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='arrivals', verbose_name='Терминал прибытия',
+    )
     eta = models.DateField('Дата прихода (ETA)')
+    comments = models.TextField('Комментарии', blank=True)
 
     class Meta:
         verbose_name = 'Судозаход'
@@ -1104,6 +1121,10 @@ class VesselSchedule(models.Model):
     def clean(self):
         super().clean()
         errors = {}
+        if self.departure_terminal_id and self.pol_id and self.departure_terminal.port_id != self.pol_id:
+            errors['departure_terminal'] = 'Терминал отправления не относится к POL.'
+        if self.arrival_terminal_id and self.pod_id and self.arrival_terminal.port_id != self.pod_id:
+            errors['arrival_terminal'] = 'Терминал прибытия не относится к POD.'
         if self.cut_off and self.etd and self.cut_off > self.etd:
             errors['cut_off'] = 'Cut-off не может быть позже выхода судна.'
         if self.etd and self.eta and self.etd > self.eta:

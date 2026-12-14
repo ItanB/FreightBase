@@ -20,8 +20,8 @@ class ImportSpec:
     def columns(self):
         labels = {'pol': 'POL', 'pod': 'POD', 'local_cost': 'ID локальных сборов',
                   'charge_amount': 'Сумма сбора'}
-        return [(key, labels.get(key, self.model._meta.get_field(key).verbose_name),
-                 key != 'container_ownership') for key in self.fields]
+        fields = (self.model._meta.get_field(key) for key in self.fields)
+        return [(field.name, labels.get(field.name, field.verbose_name), not field.blank) for field in fields]
 
 
 PERIOD = ('valid_from', 'valid_to')
@@ -55,10 +55,24 @@ SPECS = {
     ),
     'schedule': ImportSpec(
         VesselSchedule, 'Расписание судозаходов',
-        ('line', 'vessel', 'space_available', 'containers_available', 'pol', 'cut_off', 'etd', 'pod', 'eta'),
-        'Наличие мест и контейнеров: «да» или «нет». Даты должны идти в порядке Cut-off ≤ ETD ≤ ETA.',
+        ('line', 'vessel', 'space_available', 'containers_available', 'pol', 'cut_off', 'etd', 'pod', 'eta',
+         'departure_terminal', 'arrival_terminal', 'comments'),
+        'Наличие мест и контейнеров: «Да», «Нет», «Меньше 100», «Меньше 50» или «Меньше 20». '
+        'Даты: Cut-off ≤ ETD ≤ ETA. Терминалы должны относиться к POL и POD соответственно.',
     ),
 }
+
+
+def read_availability(value, label):
+    raw = normal(text(value)).replace(' ', '')
+    for code, title in VesselSchedule.Availability.choices:
+        if raw == normal(title).replace(' ', '') or (code > 1 and raw == f'<{code}'):
+            return code
+    try:
+        return int(read_bool(value, label))  # Also accept legacy boolean/0/1 cells.
+    except ValueError:
+        options = ', '.join(VesselSchedule.Availability.labels)
+        raise ValueError(f'{label}: допустимые значения: {options}.') from None
 
 
 def read_weight(value):
@@ -98,8 +112,8 @@ class TariffDirectory(Directory):
             field = spec.model._meta.get_field(key)
             if isinstance(field, models.DateField):
                 data[key] = read_date(value, label)
-            elif isinstance(field, models.BooleanField):
-                data[key] = read_bool(value, label)
+            elif key in ('space_available', 'containers_available'):
+                data[key] = read_availability(value, label)
             elif isinstance(field, models.DecimalField):
                 data[key] = read_amount(value, label)
             elif field.related_model is Currencies:
@@ -113,6 +127,9 @@ class TariffDirectory(Directory):
                 data[key] = self.find(agents, value, 'agents', 'Агент выбранной линии')
             elif key in ('port', 'pol', 'pod'):
                 data[key] = self.port(value, label)
+            elif key in ('departure_terminal', 'arrival_terminal'):
+                port = data['pol' if key == 'departure_terminal' else 'pod']
+                data[key] = self.terminal(value, port)
             elif key == 'terminal':
                 data[key] = self.terminal(value, data['port'])
             elif key == 'city':

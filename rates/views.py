@@ -244,8 +244,9 @@ class TariffDeleteViewMixin:
 class ScheduleListView(FilteredTariffListView):
     model = VesselSchedule
     template_name = 'rates/schedule_list.html'
-    related_fields = ('line', 'pol', 'pod')
-    search_fields = ('vessel', 'line__lines', 'pol__sea_ports', 'pod__sea_ports')
+    related_fields = ('line', 'pol', 'pod', 'departure_terminal', 'arrival_terminal')
+    search_fields = ('vessel', 'line__lines', 'pol__sea_ports', 'pod__sea_ports',
+                     'departure_terminal__terminal', 'arrival_terminal__terminal', 'comments')
     filter_fields = ('line', 'pol', 'pod')
     date_lookups = (('date_from', 'etd__gte'), ('date_to', 'etd__lte'))
     ordering_fields = ('etd', 'pk')
@@ -582,8 +583,8 @@ def route_calculator_excel(search, rows):
             safe(row['arrival'].terminal) if row['arrival'] else '',
             '\n'.join(s.etd.strftime('%d.%m.%Y') for s in sailings),
             '\n'.join(safe(s.vessel) for s in sailings),
-            '\n'.join('Да' if s.space_available else 'Нет' for s in sailings),
-            '\n'.join('Да' if s.containers_available else 'Нет' for s in sailings),
+            '\n'.join(s.get_space_available_display() for s in sailings),
+            '\n'.join(s.get_containers_available_display() for s in sailings),
             '\n'.join(s.cut_off.strftime('%d.%m.%Y') for s in sailings),
             '\n'.join(s.eta.strftime('%d.%m.%Y') for s in sailings),
         ])

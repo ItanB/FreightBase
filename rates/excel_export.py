@@ -21,8 +21,8 @@ def export_value(obj, key):
         return obj.container_type.type
     if key == 'local_cost':
         return obj.local_cost_id
-    if key == 'weight_choice':
-        return obj.get_weight_choice_display()
+    if key in ('weight_choice', 'space_available', 'containers_available'):
+        return getattr(obj, f'get_{key}_display')()
     value = getattr(obj, key)
     if value is None:
         return None
@@ -56,8 +56,7 @@ def section_files(kind):
         spec = SPECS[kind]
         model, columns, title = spec.model, spec.columns, spec.title
     related = [field.name for field in model._meta.fields if field.many_to_one and field.name != 'local_cost']
-    if 'terminal' in related:
-        related.append('terminal__port')
+    related.extend([f'{name}__port' for name in related if name.endswith('terminal')])
     records = model.objects.select_related(*related).order_by('pk').iterator(chunk_size=500)
     rows = (tuple(export_value(obj, key) for key, _, _ in columns) for obj in records)
     part = 0

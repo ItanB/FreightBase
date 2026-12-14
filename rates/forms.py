@@ -153,22 +153,32 @@ class ExchangeRateForm(forms.ModelForm):
                    'rate': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.00000001'})}
 
 
+class TerminalSelect(forms.Select):
+    def create_option(self, *args, **kwargs):
+        option = super().create_option(*args, **kwargs)
+        terminal = getattr(option['value'], 'instance', None)
+        if terminal:
+            option['attrs']['data-port'] = terminal.port_id
+        return option
+
+
 class VesselScheduleForm(forms.ModelForm):
     class Meta:
         model = VesselSchedule
         fields = '__all__'
         widgets = {
-            name: forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'})
-            for name in ('cut_off', 'etd', 'eta')
+            'departure_terminal': TerminalSelect(attrs={'data-port-field': 'pol'}),
+            'arrival_terminal': TerminalSelect(attrs={'data-port-field': 'pod'}),
+            'comments': forms.Textarea(attrs={'rows': 3}),
+            **{name: forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'})
+               for name in ('cut_off', 'etd', 'eta')},
         }
         error_messages = {'__all__': {'unique_together': 'Такой рейс уже есть в расписании.'}}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        for name in ('space_available', 'containers_available'):
-            self.fields[name] = forms.TypedChoiceField(
-                label=self.fields[name].label, choices=[('', 'Выберите'), (True, 'Да'), (False, 'Нет')],
-                coerce=lambda value: value == 'True',
-            )
+        for name in ('departure_terminal', 'arrival_terminal'):
+            field = self.fields[name]
+            field.queryset = field.queryset.select_related('port').order_by('terminal')
         for field in self.fields.values():
             field.widget.attrs['class'] = 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'
