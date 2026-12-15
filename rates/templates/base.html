@@ -9,6 +9,61 @@
     <!-- Font Awesome для иконок -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
     {% block extra_css %}{% endblock %}
+<!--   --> <style>-->
+<!--        /* Make the main menu items easier to see without changing the navigation layout. */-->
+<!--        .navbar .nav-link {-->
+<!--            font-size: 1.1rem;-->
+<!--            font-weight: 600;-->
+<!--            letter-spacing: 0.01em;-->
+<!--            padding: 0.55rem 0.85rem;-->
+<!--            white-space: nowrap;-->
+<!--        }-->
+<!--        .navbar .navbar-text {-->
+<!--            font-weight: 600;-->
+<!--        }-->
+<!--    </style>
+<style>
+  .navbar {
+    /* ключевое: убираем полупрозрачность из переменных Bootstrap */
+    --bs-navbar-color: #ffffff;
+    --bs-navbar-hover-color: #ffd54f;      /* заметный ховер */
+    --bs-navbar-active-color: #ffffff;
+    --bs-navbar-brand-color: #ffffff;
+    --bs-navbar-brand-hover-color: #ffffff;
+    --bs-navbar-disabled-color: rgba(255,255,255,.75);
+  }
+
+  .navbar .nav-link {
+    font-family: 'Inter', 'Golos Text', system-ui, -apple-system, sans-serif;
+    font-size: 1.1rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    padding: 0.55rem 0.85rem;
+    white-space: nowrap;
+
+    color: #ffffff;               /* дублируем явно — на случай наследования */
+    opacity: 1;                   /* на всякий случай, если где-то занижено */
+    text-shadow: 0 1px 1px rgba(0,0,0,.25);  /* «приподнимает» буквы на тёмном */
+  }
+
+  .navbar .nav-link:hover,
+  .navbar .nav-link:focus {
+    color: #ffd54f;
+  }
+
+  .navbar .nav-link.active {
+    color: #ffffff;
+    font-weight: 700;
+    border-bottom: 2px solid currentColor;
+  }
+
+  .navbar .navbar-text {
+    font-weight: 600;
+    color: #ffffff;
+    opacity: 1;
+  }
+</style>
+
 </head>
 <body>
     <nav class="navbar navbar-expand-xl navbar-dark bg-dark mb-4">
