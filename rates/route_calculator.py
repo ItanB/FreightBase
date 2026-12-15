@@ -45,15 +45,16 @@ def money(value):
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def row_options(data, key, default_drop, already_included):
+def row_options(data, key, default_drop, already_included, default_auto_port=False):
     # GET = defaults; POST contains the current user's choices.
     if data is None:
         return {'drop': default_drop or already_included, 'security': False,
-                'auto': '', 'auto_currency': 'RUB', 'errors': []}
+                'auto': '', 'auto_currency': 'RUB', 'auto_port': default_auto_port, 'errors': []}
     result = {'drop': already_included or data.get(f'drop_{key}') == '1',
               'security': data.get(f'security_{key}') == '1',
               'auto': data.get(f'auto_{key}', '').strip(),
-              'auto_currency': data.get(f'auto_currency_{key}', 'RUB'), 'errors': []}
+              'auto_currency': data.get(f'auto_currency_{key}', 'RUB'),
+              'auto_port': data.get(f'autoport_{key}') == '1', 'errors': []}
     if result['auto_currency'] not in ('USD', 'RUB'):
         result['errors'].append('Некорректная валюта авто.')
     raw = result['auto'].replace(' ', '').replace(',', '.')
@@ -100,7 +101,9 @@ def build_routes(search, options=None):
         freight_qs = freight_qs.filter(pod=pod)
     if container:
         freight_qs = freight_qs.filter(container_size__size__iexact=container.size, container_type__type__iexact=container.type)
-    rail_qs = RailTariffImport.objects.filter(city=city, valid_from__lte=on_date, valid_to__gte=on_date).select_related(
+    rail_qs = RailTariffImport.objects.filter(
+        city=city, valid_from__lte=on_date, valid_to__gte=on_date
+    ).select_related(
         'port', 'operator', 'station', 'container_size', 'container_type', 'rate_currency', 'security_currency'
     ).order_by('operator__name', 'station__station', 'pk')
     if pod:
@@ -134,23 +137,26 @@ def build_routes(search, options=None):
                 truncated = True
                 break
             row_key = f'{freight.pk}_{rail.pk if rail else 0}'
-            opts = row_options(options, row_key, bool(rail), freight.drop_off_included)
+            opts = row_options(options, row_key, bool(rail), freight.drop_off_included,
+                               default_auto_port=rail is None)
+            # «Доставка от порта на авто» в этой строке исключает Ж/Д из итога.
+            effective_rail = None if opts['auto_port'] else rail
             # Work with an in-memory copy; never change/save the underlying rate.
             calc_freight = copy(freight)
             if not freight.drop_off_included:
                 calc_freight.city = city if opts['drop'] else None
             calculation = calculate_freight(calc_freight, calculation_date=on_date)
             warnings = list(opts['errors']) + list(calculation['warnings'])
-            if not rail:
+            if not effective_rail and not opts['auto_port']:
                 reason = f'для терминала {arrival.terminal}' if arrival else 'не указан терминал прихода в POD'
                 warnings.append(f'Ж/Д тариф не найден: {reason}; итог без Ж/Д.')
             if not opts.get('auto_amount') and not opts.get('auto'):
                 warnings.append('Стоимость авто не указана; итог без авто.')
             parts = [(calculation['total'], freight.currency, 'Фрахт')]
-            if rail:
-                parts.append((rail.rate, rail.rate_currency, 'Ж/Д'))
+            if effective_rail:
+                parts.append((effective_rail.rate, effective_rail.rate_currency, 'Ж/Д'))
                 if opts['security']:
-                    parts.append((rail.security_cost, rail.security_currency, 'Охрана'))
+                    parts.append((effective_rail.security_cost, effective_rail.security_currency, 'Охрана'))
             if opts.get('auto_amount') is not None and opts['auto_currency'] in currencies:
                 parts.append((opts['auto_amount'], currencies[opts['auto_currency']], 'Авто'))
             elif opts.get('auto_amount') is not None and opts['auto_currency'] in ('USD', 'RUB'):
@@ -170,7 +176,7 @@ def build_routes(search, options=None):
                     else:
                         total += amount * multiplier
                 totals[code] = money(total)
-            rows.append({'key': row_key, 'freight': freight, 'rail': rail, 'city': city,
+            rows.append({'key': row_key, 'freight': freight, 'rail': effective_rail, 'city': city,
                          'arrival': arrival, 'sailings': sailings,
                          'opts': opts, 'calculation': calculation, 'warnings': list(dict.fromkeys(warnings)),
                          'total_usd': totals['USD'], 'total_rub': totals['RUB']})

@@ -1003,11 +1003,19 @@ class FreightCalculationTests(LogistTestCase):
         self.assertEqual(len(rows), 3)
         self.assertEqual(sum(r['rail'] is None for r in rows), 1)
         self.assertTrue(all(r['opts']['drop'] for r in rows if r['rail']))
-        self.assertFalse(next(r for r in rows if not r['rail'])['opts']['drop'])
+        rail_less = next(r for r in rows if not r['rail'])
+        self.assertFalse(rail_less['opts']['drop'])
+        # Строка без Ж/Д по умолчанию считается в режиме «доставка от порта на авто».
+        self.assertTrue(rail_less['opts']['auto_port'])
+        self.assertFalse(any('Ж/Д тариф не найден' in w for w in rail_less['warnings']))
         self.assertContains(response, 'Врангель')
         self.assertContains(response, 'до 24 т')
         self.assertContains(response, 'свыше 24 т')
-        self.assertContains(response, 'Ж/Д тариф не найден')
+        # Снятый флажок возвращает прежнее поведение: предупреждение об отсутствии Ж/Д.
+        unchecked = self.client.post(url, self.route_params(action='recalculate'))
+        rail_less = next(r for r in unchecked.context['rows'] if not r['rail'])
+        self.assertFalse(rail_less['opts']['auto_port'])
+        self.assertTrue(any('Ж/Д тариф не найден' in w for w in rail_less['warnings']))
         response = self.client.get(url, self.route_params(pod=self.pod.pk))
         self.assertEqual(len(response.context['rows']), 2)
         self.assertEqual({r['rail'].pk for r in response.context['rows']}, {rail.pk, rail.pk + 1})
@@ -1041,6 +1049,60 @@ class FreightCalculationTests(LogistTestCase):
         self.assertEqual(rowmap['Итог RUB'], 130050)
         self.assertEqual(rowmap['Охрана включена'], 'Да')
         self.assertEqual(rowmap['Drop-off'], 'Да')
+
+    def test_auto_port_checkbox_is_per_row_and_keeps_rail_option(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        rail = self.make_rail()
+        url = reverse('rates:route_calculator')
+        # Строка с Ж/Д по умолчанию остаётся «фрахт + Ж/Д + авто».
+        response = self.client.get(url, self.route_params())
+        rows = response.context['rows']
+        with_rail = next(r for r in rows if r['rail'])
+        self.assertFalse(with_rail['opts']['auto_port'])
+        self.assertContains(response, 'Доставка от порта на авто')
+        rail_key = f'{self.freight.pk}_{rail.pk}'
+        # Галка в этой строке исключает Ж/Д: итог = фрахт + авто.
+        params = self.route_params(**{f'autoport_{rail_key}': '1', f'drop_{rail_key}': '1',
+                                      f'auto_{rail_key}': '900', f'auto_currency_{rail_key}': 'RUB',
+                                      'action': 'recalculate'})
+        response = self.client.post(url, params)
+        row = response.context['rows'][0]
+        self.assertIsNone(row['rail'])
+        self.assertFalse(row['warnings'], row['warnings'])
+        # Фрахт с drop-off (1325) плюс авто 900 RUB по курсу 90 — без Ж/Д.
+        self.assertEqual(row['total_usd'], Decimal('1335.00'))
+        self.assertEqual(row['total_rub'], Decimal('120150.00'))
+        self.assertTrue(row['is_best'])
+        self.assertContains(response, f'id="autoport_{rail_key}" checked')
+        params['action'] = 'export'
+        response = self.client.post(url, params)
+        values = list(load_workbook(BytesIO(response.content), data_only=True).active.values)
+        rowmap = dict(zip(values[0], values[1]))
+        self.assertEqual(rowmap['Доставка от порта'], 'Авто от порта')
+        self.assertIsNone(rowmap['Ставка ЖД'])
+        self.assertEqual(rowmap['Итог USD'], 1335)
+        # Та же строка без галки — снова «фрахт + Ж/Д + авто».
+        control_params = self.route_params(**{f'drop_{rail_key}': '1', f'auto_{rail_key}': '900',
+                                              f'auto_currency_{rail_key}': 'RUB', 'action': 'export'})
+        values = list(load_workbook(BytesIO(self.client.post(url, control_params).content),
+                                    data_only=True).active.values)
+        control_map = dict(zip(values[0], values[1]))
+        self.assertEqual(control_map['Доставка от порта'], 'Ж/Д')
+        self.assertEqual(control_map['Ставка ЖД'], 9000)
+        # Фрахт+жёд+авто и фрахт+авто сосуществуют в одном поиске.
+        from .models import FreightRates
+        second_port = Ports.objects.create(country='Россия', sea_ports='Врангель')
+        freight = FreightRates.objects.get(pk=self.freight.pk)
+        freight.pk = None
+        freight.pod = second_port
+        freight.save()
+        response = self.client.get(url, self.route_params())
+        rows = response.context['rows']
+        with_rail = next(r for r in rows if r['rail'])
+        without_rail = next(r for r in rows if not r['rail'])
+        self.assertFalse(with_rail['opts']['auto_port'])
+        self.assertTrue(without_rail['opts']['auto_port'])
 
     def test_route_calculator_date_filters_and_mixed_conditions(self):
         from .models import FreightRates, ExchangeRate

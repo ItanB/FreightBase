@@ -561,7 +561,7 @@ def route_calculator_excel(search, rows):
     headers = ['POL', 'POD', 'Фрахт', 'Валюта фрахта', 'Линия', 'Контейнер', 'Город назначения',
                'Ставка ЖД', 'Валюта ЖД', 'Оператор', 'Станция', 'Вес', 'Охрана включена',
                'Стоимость охраны', 'Валюта охраны', 'Drop-off', 'Ставка авто', 'Валюта авто',
-               'Итог USD', 'Итог RUB', 'Статус и предупреждения', 'Дата расчёта',
+               'Итог USD', 'Итог RUB', 'Статус и предупреждения', 'Доставка от порта', 'Дата расчёта',
                'Терминал POD', 'Выход (ETD)', 'Судно', 'Места', 'Контейнеры', 'Cut-off', 'ETA']
     sheet.append(headers)
     for cell in sheet[1]:
@@ -580,7 +580,8 @@ def route_calculator_excel(search, rows):
                   safe(rail.security_currency.currency) if rail and opt['security'] else '',
                   'Уже включён' if freight.drop_off_included else ('Да' if opt['drop'] else 'Нет'),
                   opt.get('auto_amount'), opt['auto_currency'] if opt.get('auto_amount') is not None else '',
-                  row['total_usd'], row['total_rub'], safe('; '.join(row['warnings']) or 'Полный итог'), search['date']]
+                  row['total_usd'], row['total_rub'], safe('; '.join(row['warnings']) or 'Полный итог'),
+                  'Авто от порта' if row['opts'].get('auto_port') else 'Ж/Д', search['date']]
         sailings = row['sailings']
         values.extend([
             safe(row['arrival'].terminal) if row['arrival'] else '',
