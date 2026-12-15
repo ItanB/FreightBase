@@ -4,7 +4,9 @@ from django.urls import reverse_lazy
 from django.views.generic import ListView, CreateView, UpdateView, DeleteView, DetailView
 from django.contrib.messages.views import SuccessMessageMixin
 from django.db.models import Q
-from .models import VesselSchedule, FreightRates, LocalCosts, DropOff, RailTariffImport, RailTariffExport
+from .models import (VesselSchedule, FreightRates, LocalCosts, DropOff, RailTariffImport,
+                      RailTariffExport, ContainerOwner, ContainerRelease, AutoDelivery,
+                      Ports, Cities, RailStations)
 from .forms import FreightRatesForm, VesselScheduleForm
 
 class FreightRatesListView(ListView):
@@ -139,7 +141,8 @@ from django.db.models import Prefetch
 from django.utils.dateparse import parse_date
 from .models import ShippingLines, Ports, Operator, Cities, LocalCostLineCharge, ExchangeRate
 from .forms import (LocalCostsForm, RailTariffImportForm, RailTariffExportForm,
-                    DropOffForm, LocalCostLineChargeForm, ExchangeRateForm)
+                    DropOffForm, LocalCostLineChargeForm, ExchangeRateForm,
+                    ContainerOwnerForm, ContainerReleaseForm, AutoDeliveryForm)
 
 
 class FilteredTariffListView(ListView):
@@ -605,3 +608,110 @@ def route_calculator_excel(search, rows):
     response = HttpResponse(out.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     response['Content-Disposition'] = 'attachment; filename="route_calculation.xlsx"'
     return response
+
+
+class ContainerOwnerListView(ListView):
+    model = ContainerOwner
+    template_name = 'rates/containerowner_list.html'
+    context_object_name = 'owners'
+    paginate_by = 25
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        q = self.request.GET.get('q', '').strip()
+        return queryset.filter(name__icontains=q) if q else queryset
+
+
+class ContainerOwnerCreateView(TariffFormViewMixin, CreateView):
+    model = ContainerOwner
+    form_class = ContainerOwnerForm
+    list_url = 'rates:containerowner_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Владелец контейнера'
+
+
+class ContainerOwnerUpdateView(TariffFormViewMixin, UpdateView):
+    model = ContainerOwner
+    form_class = ContainerOwnerForm
+    list_url = 'rates:containerowner_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Владелец контейнера'
+
+
+class ContainerOwnerDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = ContainerOwner
+    list_url = 'rates:containerowner_list'
+    success_url = reverse_lazy(list_url)
+
+
+class ContainerReleaseListView(FilteredTariffListView):
+    model = ContainerRelease
+    template_name = 'rates/containerrelease_list.html'
+    related_fields = ('owner', 'container_size', 'container_type', 'currency',
+                      'issue_port', 'issue_city', 'return_port', 'return_city')
+    search_fields = ('owner__name', 'issue_port__sea_ports', 'issue_city__name',
+                     'return_port__sea_ports', 'return_city__name')
+    filter_fields = ('owner',)
+    date_lookups = ()
+    ordering_fields = ('owner__name', 'pk')
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['owners'] = ContainerOwner.objects.all()
+        return context
+
+
+class ContainerReleaseCreateView(TariffFormViewMixin, CreateView):
+    model = ContainerRelease
+    form_class = ContainerReleaseForm
+    list_url = 'rates:containerrelease_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Ставка выдачи контейнера'
+
+
+class ContainerReleaseUpdateView(TariffFormViewMixin, UpdateView):
+    model = ContainerRelease
+    form_class = ContainerReleaseForm
+    list_url = 'rates:containerrelease_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Ставка выдачи контейнера'
+
+
+class ContainerReleaseDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = ContainerRelease
+    list_url = 'rates:containerrelease_list'
+    success_url = reverse_lazy(list_url)
+
+
+class AutoDeliveryListView(FilteredTariffListView):
+    model = AutoDelivery
+    template_name = 'rates/autodelivery_list.html'
+    related_fields = ('container_size', 'container_type', 'loading_port',
+                      'loading_city', 'loading_station')
+    search_fields = ('loading_port__sea_ports', 'loading_city__name',
+                     'loading_station__station', 'unloading_place', 'comments')
+    filter_fields = ()
+    date_lookups = ()
+    ordering_fields = ('-pk',)
+
+
+class AutoDeliveryCreateView(TariffFormViewMixin, CreateView):
+    model = AutoDelivery
+    form_class = AutoDeliveryForm
+    list_url = 'rates:autodelivery_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Авто доставка'
+
+
+class AutoDeliveryUpdateView(TariffFormViewMixin, UpdateView):
+    model = AutoDelivery
+    form_class = AutoDeliveryForm
+    list_url = 'rates:autodelivery_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Авто доставка'
+
+
+class AutoDeliveryDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = AutoDelivery
+    list_url = 'rates:autodelivery_list'
+    success_url = reverse_lazy(list_url)

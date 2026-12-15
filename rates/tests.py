@@ -9,6 +9,7 @@ from .models import (
     Agents, Cities, ContainerSizesTypes, Currencies, DropOff, LocalCostLineCharge,
     LocalCosts, Operator, Ports, RailStations, RailTariffExport,
     RailTariffImport, ShippingLines, Terminals, VesselSchedule,
+    ContainerOwner, ContainerRelease, AutoDelivery,
 )
 
 
@@ -39,7 +40,8 @@ class AccessTests(TestCase):
         self.client.force_login(reader)
         urls = [reverse('rates:freight_excel_import'), reverse('rates:freight_excel_template'),
                 reverse('admin:rates_freightrates_add')]
-        for kind in ('freightrate', 'railimport', 'railexport', 'localcosts', 'linecharge', 'exchange_rate', 'dropoff', 'schedule'):
+        for kind in ('freightrate', 'railimport', 'railexport', 'localcosts', 'linecharge', 'exchange_rate',
+                     'dropoff', 'schedule', 'containerrelease', 'autodelivery', 'containerowner'):
             urls.append(reverse(f'rates:{kind}_create'))
             for action in ('update', 'delete'):
                 urls.append(reverse(f'rates:{kind}_{action}', args=[1]))
@@ -114,6 +116,72 @@ class TariffPagesTests(LogistTestCase):
             self.assertContains(response, '25.00 RUB')
         self.assertContains(self.client.get(reverse('rates:railimport_list')), 'Порт отправления')
         self.assertContains(self.client.get(reverse('rates:railexport_list')), 'Порт назначения')
+
+    def test_container_release_crud_and_owner_directory(self):
+        owner_url = reverse('rates:containerowner_list')
+        create_owner = reverse('rates:containerowner_create')
+        self.assertRedirects(self.client.post(create_owner, {'name': 'Владелец А'}), owner_url)
+        self.assertContains(self.client.get(owner_url), 'Владелец А')
+        owner = ContainerOwner.objects.get()
+        listing = reverse('rates:containerrelease_list')
+        create = reverse('rates:containerrelease_create')
+        data = dict(owner=owner.pk, issue_port=self.port.pk, container_size=self.container.pk,
+                    container_type=self.container.pk, issue_rate='150.00', currency=self.usd.pk,
+                    free_days='7', cnp_daily_cost='25.00', return_city=self.city.pk)
+        self.assertContains(self.client.post(create, dict(data, issue_port='')), 'Место выдачи')
+        self.assertContains(self.client.post(create, dict(data, return_port=self.port.pk)), 'Место сдачи')
+        self.assertFalse(ContainerRelease.objects.exists())
+        self.assertRedirects(self.client.post(create, data), listing)
+        release = ContainerRelease.objects.get()
+        self.assertContains(self.client.get(listing), 'Владелец А')
+        self.assertContains(self.client.get(listing), '150.00 USD')
+        self.assertContains(self.client.get(reverse('rates:containerrelease_detail', args=[release.pk])), 'Ставка выдачи')
+        update = reverse('rates:containerrelease_update', args=[release.pk])
+        self.assertRedirects(self.client.post(update, dict(data, free_days='10')), listing)
+        self.assertEqual(ContainerRelease.objects.get().free_days, 10)
+        reader = User.objects.create_user('reader')
+        reader.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(reader)
+        listing_response = self.client.get(listing)
+        self.assertContains(listing_response, reverse('rates:containerrelease_detail', args=[release.pk]))
+        self.assertNotContains(listing_response, '/create/')
+        self.assertEqual(self.client.post(create, data).status_code, 403)
+        self.assertEqual(self.client.post(create_owner, {'name': 'Владелец Б'}).status_code, 403)
+        self.assertEqual(self.client.get(reverse('rates:containerowner_list')).status_code, 200)
+        self.client.force_login(User.objects.get(username='editor'))
+        self.assertRedirects(
+            self.client.post(reverse('rates:containerrelease_delete', args=[release.pk])), listing)
+        self.assertFalse(ContainerRelease.objects.exists())
+
+    def test_auto_delivery_crud_validation_and_permissions(self):
+        listing = reverse('rates:autodelivery_list')
+        create = reverse('rates:autodelivery_create')
+        data = dict(loading_station=self.station.pk, container_size=self.container.pk,
+                    container_type=self.container.pk, weight='1200.50',
+                    unloading_place='ул. Ленина, 10', comments='Позвонить заранее')
+        self.assertContains(self.client.post(create, dict(data, loading_city=self.city.pk)), 'Место погрузки')
+        self.assertContains(self.client.post(create, dict(data, weight='0')), 'Вес должен быть больше нуля')
+        self.assertFalse(AutoDelivery.objects.exists())
+        self.assertRedirects(self.client.post(create, data), listing)
+        delivery = AutoDelivery.objects.get()
+        self.assertContains(self.client.get(listing), 'Станция А')
+        self.assertContains(self.client.get(listing), 'Позвонить заранее')
+        self.assertContains(self.client.get(listing, {'q': 'Ленина'}), '1200.50')
+        detail = self.client.get(reverse('rates:autodelivery_detail', args=[delivery.pk]))
+        self.assertContains(detail, 'ул. Ленина, 10')
+        update = reverse('rates:autodelivery_update', args=[delivery.pk])
+        self.assertRedirects(self.client.post(update, dict(data, weight='1500')), listing)
+        self.assertEqual(AutoDelivery.objects.get().weight, Decimal('1500.00'))
+        reader = User.objects.create_user('reader')
+        reader.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(reader)
+        self.assertEqual(self.client.get(listing).status_code, 200)
+        self.assertNotContains(self.client.get(listing), '/create/')
+        self.assertEqual(self.client.post(create, data).status_code, 403)
+        self.assertEqual(self.client.post(update, data).status_code, 403)
+        self.client.force_login(User.objects.get(username='editor'))
+        self.assertRedirects(self.client.post(reverse('rates:autodelivery_delete', args=[delivery.pk])), listing)
+        self.assertFalse(AutoDelivery.objects.exists())
 
     def test_filters_and_invalid_input(self):
         for kind, owner, pk in [('localcosts', 'line', self.line.pk), ('railimport', 'operator', self.operator.pk), ('railexport', 'operator', self.operator.pk)]:

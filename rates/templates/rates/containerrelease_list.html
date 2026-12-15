@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% block title %}Контейнеры{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <h1>Контейнеры</h1>
+    {% if request.can_edit %}
+    <div class="d-flex gap-2 flex-wrap">
+      {% include 'rates/includes/excel_actions.html' with import_url='rates:containerrelease_excel_import' export_url='rates:containerrelease_excel_export' %}
+      <a href="{% url 'rates:containerowner_list' %}" class="btn btn-outline-secondary"><i class="fas fa-address-book"></i> Владельцы</a>
+      <a href="{% url 'rates:containerrelease_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить ставку</a>
+    </div>
+    {% endif %}
+</div>
+<form method="get" class="row g-2 mb-4">
+    <div class="col-md-3"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ filter_params.q }}"></div>
+    <div class="col-md-3"><select name="owner" class="form-select" aria-label="Владелец"><option value="">Все владельцы</option>
+        {% for owner in owners %}<option value="{{ owner.pk }}" {% if filter_params.owner == owner.pk|stringformat:'s' %}selected{% endif %}>{{ owner.name }}</option>{% endfor %}
+    </select></div>
+    <div class="col-md-1"><button type="submit" class="btn btn-secondary w-100" aria-label="Фильтровать"><i class="fas fa-filter"></i></button></div>
+    <div class="col-md-1"><a href="{% url 'rates:containerrelease_list' %}" class="btn btn-outline-secondary w-100" aria-label="Сбросить"><i class="fas fa-times"></i></a></div>
+</form>
+<div class="table-responsive"><table class="table table-striped table-hover align-middle">
+<thead class="table-dark"><tr><th>ID</th><th>Владелец</th><th>Место выдачи</th><th>Контейнер</th><th>Ставка выдачи</th><th>Свободный период, сут</th><th>СНП в сутки</th><th>Место сдачи</th><th>Действия</th></tr></thead>
+<tbody>{% for rate in rates %}
+<tr><td>{{ rate.pk }}</td><td>{{ rate.owner }}</td>
+<td>{% if rate.issue_port %}{{ rate.issue_port }}{% else %}{{ rate.issue_city }}{% endif %}</td>
+<td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td>
+<td>{{ rate.issue_rate }} {{ rate.currency }}</td><td>{{ rate.free_days }}</td><td>{{ rate.cnp_daily_cost }} {{ rate.currency }}</td>
+<td>{% if rate.return_port %}{{ rate.return_port }}{% else %}{{ rate.return_city }}{% endif %}</td>
+<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:containerrelease_detail' update_url='rates:containerrelease_update' delete_url='rates:containerrelease_delete' %}</td></tr>
+{% empty %}<tr><td colspan="9" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+{% include 'rates/tariff_pagination.html' %}
+{% endblock %}

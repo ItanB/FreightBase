@@ -1,6 +1,7 @@
 from django import forms
 from django.core.exceptions import ValidationError
-from .models import FreightRates, Currencies, FreightTerm, Ports, Cities, VesselSchedule
+from .models import (FreightRates, Currencies, FreightTerm, Ports, Cities, VesselSchedule,
+                     ContainerOwner, ContainerRelease, AutoDelivery)
 
 def restrict_container_choices(form):
     # COC/SOC — принадлежность, а не физический тип контейнера.
@@ -62,7 +63,8 @@ class TariffForm(forms.ModelForm):
             )
         restrict_container_choices(self)
         for name in ('valid_from', 'valid_to'):
-            self.fields[name].widget = forms.DateInput(attrs={'type': 'date', 'class': 'form-control'})
+            if name in self.fields:
+                self.fields[name].widget = forms.DateInput(attrs={'type': 'date', 'class': 'form-control'})
 
     def clean(self):
         data = super().clean()
@@ -182,3 +184,32 @@ class VesselScheduleForm(forms.ModelForm):
             field.queryset = field.queryset.select_related('port').order_by('terminal')
         for field in self.fields.values():
             field.widget.attrs['class'] = 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'
+
+
+class ContainerOwnerForm(forms.ModelForm):
+    class Meta:
+        model = ContainerOwner
+        fields = ['name']
+        widgets = {'name': forms.TextInput(attrs={'class': 'form-control'})}
+
+
+class ContainerReleaseForm(TariffForm):
+    class Meta:
+        model = ContainerRelease
+        fields = '__all__'
+        widgets = {
+            'free_days': forms.NumberInput(attrs={'min': 0, 'class': 'form-control'}),
+            'issue_rate': forms.NumberInput(attrs={'step': '0.01', 'class': 'form-control'}),
+            'cnp_daily_cost': forms.NumberInput(attrs={'step': '0.01', 'class': 'form-control'}),
+        }
+
+
+class AutoDeliveryForm(TariffForm):
+    class Meta:
+        model = AutoDelivery
+        fields = '__all__'
+        widgets = {
+            'weight': forms.NumberInput(attrs={'step': '0.01', 'min': '0.01', 'class': 'form-control'}),
+            'unloading_place': forms.Textarea(attrs={'rows': 2}),
+            'comments': forms.Textarea(attrs={'rows': 3}),
+        }

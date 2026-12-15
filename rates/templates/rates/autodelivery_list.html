@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block title %}Авто доставка{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <h1>Авто доставка</h1>
+    {% if request.can_edit %}
+    <div class="d-flex gap-2 flex-wrap">
+    {% include 'rates/includes/excel_actions.html' with import_url='rates:autodelivery_excel_import' export_url='rates:autodelivery_excel_export' %}
+    <a href="{% url 'rates:autodelivery_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить доставку</a>
+    </div>
+    {% endif %}
+</div>
+<form method="get" class="row g-2 mb-4">
+    <div class="col-md-4"><input type="text" name="q" class="form-control" placeholder="Порт, город, станция, адрес..." value="{{ filter_params.q }}"></div>
+    <div class="col-md-1"><button type="submit" class="btn btn-secondary w-100" aria-label="Фильтровать"><i class="fas fa-filter"></i></button></div>
+    <div class="col-md-1"><a href="{% url 'rates:autodelivery_list' %}" class="btn btn-outline-secondary w-100" aria-label="Сбросить"><i class="fas fa-times"></i></a></div>
+</form>
+<div class="table-responsive"><table class="table table-striped table-hover align-middle">
+<thead class="table-dark"><tr><th>ID</th><th>Место погрузки</th><th>Контейнер</th><th>Вес, кг</th><th>Место выгрузки</th><th>Комментарии</th><th>Действия</th></tr></thead>
+<tbody>{% for rate in rates %}
+<tr><td>{{ rate.pk }}</td>
+<td>{% if rate.loading_port %}{{ rate.loading_port }}{% elif rate.loading_city %}{{ rate.loading_city }}{% else %}{{ rate.loading_station }}{% endif %}</td>
+<td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td><td>{{ rate.weight }}</td>
+<td class="text-break">{{ rate.unloading_place }}</td><td class="text-break">{{ rate.comments|default:'—' }}</td>
+<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:autodelivery_detail' update_url='rates:autodelivery_update' delete_url='rates:autodelivery_delete' %}</td></tr>
+{% empty %}<tr><td colspan="7" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+{% include 'rates/tariff_pagination.html' %}
+{% endblock %}

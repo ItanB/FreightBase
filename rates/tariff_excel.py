@@ -5,7 +5,8 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 
 from .excel_import import Directory, normal, read_amount, read_bool, read_date, text
-from .models import (Currencies, DropOff, LocalCostLineCharge, LocalCosts, Operator, RailStations,
+from .models import (AutoDelivery, ContainerOwner, ContainerRelease, Currencies, DropOff,
+                     LocalCostLineCharge, LocalCosts, Operator, RailStations,
                      RailTariffExport, RailTariffImport, VesselSchedule)
 
 
@@ -53,6 +54,20 @@ SPECS = {
         RailTariffExport, 'Ж/Д тарифы — экспорт', PERIOD + ('operator', 'city', 'station', 'port') +
         CONTAINER + RAIL_COSTS, RAIL_HINT,
     ),
+    'containerrelease': ImportSpec(
+        ContainerRelease, 'Контейнеры — выдача',
+        ('owner', 'issue_port', 'issue_city', 'container_size', 'container_type',
+         'issue_rate', 'currency', 'free_days', 'cnp_daily_cost', 'return_port', 'return_city'),
+        'Владелец берётся из справочника владельцев контейнеров. Для места выдачи и места сдачи заполните '
+        'порт или город — ровно одно из двух. Свободный период — целое число суток.',
+    ),
+    'autodelivery': ImportSpec(
+        AutoDelivery, 'Авто доставка',
+        ('loading_port', 'loading_city', 'loading_station', 'container_size', 'container_type',
+         'weight', 'unloading_place', 'comments'),
+        'Место погрузки: порт, город или станция — ровно одно. Вес в кг больше нуля. '
+        'Место выгрузки — произвольный адрес. Комментарии необязательны.',
+    ),
     'schedule': ImportSpec(
         VesselSchedule, 'Расписание судозаходов',
         ('line', 'vessel', 'space_available', 'containers_available', 'pol', 'cut_off', 'etd', 'pod', 'eta',
@@ -88,7 +103,10 @@ class TariffDirectory(Directory):
         self.local_costs = {}
         if 'operator' in spec.fields:
             self.operators = list(Operator.objects.all())
+        if 'operator' in spec.fields or 'loading_station' in spec.fields:
             self.stations = list(RailStations.objects.all())
+        if 'owner' in spec.fields:
+            self.owners = list(ContainerOwner.objects.all())
 
     def local_cost(self, value):
         raw = text(value)
@@ -110,6 +128,9 @@ class TariffDirectory(Directory):
             if required and not text(value):
                 raise ValueError(f'{label}: значение обязательно.')
             field = spec.model._meta.get_field(key)
+            if field.many_to_one and field.blank and not text(value):
+                data[key] = None  # Optional directory reference left empty.
+                continue
             if isinstance(field, models.DateField):
                 data[key] = read_date(value, label)
             elif key in ('space_available', 'containers_available'):
@@ -118,6 +139,8 @@ class TariffDirectory(Directory):
                 data[key] = read_amount(value, label)
             elif field.related_model is Currencies:
                 data[key] = self.find(self.currencies, value, 'currency', label)
+            elif key == 'owner':
+                data[key] = self.find(self.owners, value, 'name', label)
             elif key == 'local_cost':
                 data[key] = self.local_cost(value)
             elif key == 'line':
@@ -125,17 +148,19 @@ class TariffDirectory(Directory):
             elif key == 'agent':
                 agents = [a for a in self.agents if a.line_id == data['line'].pk]
                 data[key] = self.find(agents, value, 'agents', 'Агент выбранной линии')
-            elif key in ('port', 'pol', 'pod'):
+            elif key in ('port', 'pol', 'pod', 'issue_port', 'return_port', 'loading_port'):
                 data[key] = self.port(value, label)
             elif key in ('departure_terminal', 'arrival_terminal'):
                 port = data['pol' if key == 'departure_terminal' else 'pod']
                 data[key] = self.terminal(value, port)
             elif key == 'terminal':
                 data[key] = self.terminal(value, data['port'])
-            elif key == 'city':
+            elif key in ('city', 'issue_city', 'return_city', 'loading_city'):
                 data[key] = self.find(self.cities, value, 'name', label)
             elif key == 'operator':
                 data[key] = self.find(self.operators, value, 'name', label)
+            elif key == 'loading_station':
+                data[key] = self.find(self.stations, value, 'station', label)
             elif key == 'station':
                 stations = [s for s in self.stations if s.city_id == data['city'].pk]
                 data[key] = self.find(stations, value, 'station', 'Станция выбранного города')
@@ -145,6 +170,11 @@ class TariffDirectory(Directory):
                 data[key] = data['container_size']
             elif key == 'container_ownership':
                 data[key] = text(value).upper()
+            elif key == 'free_days':
+                raw = text(value)
+                if not (raw.isascii() and raw.isdigit()):
+                    raise ValueError(f'{label}: укажите целое число суток.')
+                data[key] = int(raw)
             elif key == 'weight_choice':
                 data[key] = read_weight(value)
             else:
@@ -166,7 +196,9 @@ def split_values(obj):
     elif isinstance(obj, VesselSchedule):
         keys = ('line', 'vessel', 'pol', 'pod', 'etd')
     else:
-        keys = obj._meta.unique_together[0]
+        unique = obj._meta.unique_together or ()
+        keys = unique[0] if unique else tuple(
+            field.name for field in obj._meta.fields if not field.primary_key)
     lookup, values = {}, {}
     for field in obj._meta.fields:
         if field.primary_key:

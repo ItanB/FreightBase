@@ -13,7 +13,10 @@ from .views import (
     LocalCostLineChargeListView, LineChargeCreateView, LineChargeUpdateView, LineChargeDeleteView,
     LocalCostsListView, LocalCostsCreateView, LocalCostsUpdateView, LocalCostsDeleteView,
     RailTariffImportListView, RailImportCreateView, RailImportUpdateView, RailImportDeleteView,
-    RailTariffExportListView, RailExportCreateView, RailExportUpdateView, RailExportDeleteView
+    RailTariffExportListView, RailExportCreateView, RailExportUpdateView, RailExportDeleteView,
+    ContainerOwnerListView, ContainerOwnerCreateView, ContainerOwnerUpdateView, ContainerOwnerDeleteView,
+    ContainerReleaseListView, ContainerReleaseCreateView, ContainerReleaseUpdateView, ContainerReleaseDeleteView,
+    AutoDeliveryListView, AutoDeliveryCreateView, AutoDeliveryUpdateView, AutoDeliveryDeleteView,
 )
 
 app_name = 'rates'
@@ -73,11 +76,28 @@ urlpatterns = [
         model=models.RailTariffExport, list_url='rates:railexport_list'), name='railexport_detail'),
     path('freight/railexport/<int:pk>/edit/', RailExportUpdateView.as_view(), name='railexport_update'),
     path('freight/railexport/<int:pk>/delete/', RailExportDeleteView.as_view(), name='railexport_delete'),
+    path('containers/', ContainerReleaseListView.as_view(), name='containerrelease_list'),
+    path('containers/create/', ContainerReleaseCreateView.as_view(), name='containerrelease_create'),
+    path('containers/<int:pk>/', RateDetailView.as_view(
+        model=models.ContainerRelease, list_url='rates:containerrelease_list'), name='containerrelease_detail'),
+    path('containers/<int:pk>/edit/', ContainerReleaseUpdateView.as_view(), name='containerrelease_update'),
+    path('containers/<int:pk>/delete/', ContainerReleaseDeleteView.as_view(), name='containerrelease_delete'),
+    path('containers/owners/', ContainerOwnerListView.as_view(), name='containerowner_list'),
+    path('containers/owners/create/', ContainerOwnerCreateView.as_view(), name='containerowner_create'),
+    path('containers/owners/<int:pk>/edit/', ContainerOwnerUpdateView.as_view(), name='containerowner_update'),
+    path('containers/owners/<int:pk>/delete/', ContainerOwnerDeleteView.as_view(), name='containerowner_delete'),
+    path('auto-delivery/', AutoDeliveryListView.as_view(), name='autodelivery_list'),
+    path('auto-delivery/create/', AutoDeliveryCreateView.as_view(), name='autodelivery_create'),
+    path('auto-delivery/<int:pk>/', RateDetailView.as_view(
+        model=models.AutoDelivery, list_url='rates:autodelivery_list'), name='autodelivery_detail'),
+    path('auto-delivery/<int:pk>/edit/', AutoDeliveryUpdateView.as_view(), name='autodelivery_update'),
+    path('auto-delivery/<int:pk>/delete/', AutoDeliveryDeleteView.as_view(), name='autodelivery_delete'),
     path('freight/login', LoginView.as_view(template_name='rates/login.html'), name='login'),
     path('freight/logout', LogoutView.as_view(), name='logout'),
 ]
 
-for kind in ('localcosts', 'linecharge', 'dropoff', 'railimport', 'railexport', 'schedule'):
+for kind in ('localcosts', 'linecharge', 'dropoff', 'railimport', 'railexport', 'schedule',
+             'containerrelease', 'autodelivery'):
     urlpatterns += [
         path(f'{kind}/export/', excel_export, {'kind': kind}, name=f'{kind}_excel_export'),
         path(f'{kind}/import/', excel_import, {'kind': kind}, name=f'{kind}_excel_import'),

@@ -10,7 +10,8 @@ from django.test import TestCase
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import (Agents, Cities, ContainerSizesTypes, Currencies, DropOff, LocalCostLineCharge, LocalCosts,
+from .models import (Agents, AutoDelivery, Cities, ContainerOwner, ContainerRelease, ContainerSizesTypes,
+                     Currencies, DropOff, LocalCostLineCharge, LocalCosts,
                      Operator, Ports, RailStations, RailTariffExport, RailTariffImport,
                      ShippingLines, Terminals, VesselSchedule)
 
@@ -25,6 +26,10 @@ class TariffExcelTests(TestCase):
         'dropoff': (DropOff, period + ['Линия', 'Город'] + container + [150, 'USD']),
         'railimport': (RailTariffImport, period + ['ЖД', 'Порт', 'Причал', 'Город', 'Станция'] + rail),
         'railexport': (RailTariffExport, period + ['ЖД', 'Город', 'Станция', 'Порт'] + rail),
+        'containerrelease': (ContainerRelease,
+                             ['Владелец', 'Порт', '', 40, 'HC', '150,50', 'USD', 7, '25', '', 'Город']),
+        'autodelivery': (AutoDelivery,
+                         ['', '', 'Станция', 40, 'HC', '1200,50', 'ул. Ленина, 10', 'Позвонить заранее']),
         'schedule': (VesselSchedule, ['Линия', 'Океан', 'да', 0, 'Порт', '2026-03-02',
                                       '03.03.2026', 'Прибытие', date(2026, 3, 20)]),
     }
@@ -44,6 +49,7 @@ class TariffExcelTests(TestCase):
         RailStations.objects.create(city=city, station='Станция')
         RailStations.objects.create(city=Cities.objects.create(name='Другой'), station='Чужая')
         Operator.objects.create(name='ЖД')
+        ContainerOwner.objects.create(name='Владелец')
         ContainerSizesTypes.objects.create(size='40', type='HC')
         Currencies.objects.create(currency='RUB')
         Currencies.objects.create(currency='USD')
@@ -88,7 +94,7 @@ class TariffExcelTests(TestCase):
         self.upload('linecharge', [[LocalCosts.objects.get().pk, 'Оформление', '125,50', 'USD']])
         response = self.client.get(reverse('rates:all_excel_export'))
         with ZipFile(BytesIO(b''.join(response.streaming_content))) as archive:
-            self.assertEqual(len(archive.namelist()), 7)
+            self.assertEqual(len(archive.namelist()), 9)
             for kind in ('freight', *self.examples, 'linecharge'):
                 with self.subTest(kind=kind):
                     name = 'freightrate' if kind == 'freight' else kind
@@ -167,6 +173,8 @@ class TariffExcelTests(TestCase):
             'railimport': [(4, None), (4, 'Другой'), (6, 'Чужая'), (10, '25')],
             'railexport': [(2, 'Нет оператора'), (4, 'Чужая'), (10, '=2+2')],
             'schedule': [(2, None), (3, 'иногда'), (5, '2026-04-01'), (8, '2026-01-01')],
+            'containerrelease': [(1, ''), (4, 'TANK'), (7, 'abc')],
+            'autodelivery': [(2, ''), (5, 0), (6, '')],
         }
         for kind, changes in invalid.items():
             with self.subTest(kind=kind):

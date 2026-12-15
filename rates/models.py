@@ -1134,3 +1134,126 @@ class VesselSchedule(models.Model):
 
     def __str__(self):
         return f'{self.line} · {self.vessel} · {self.pol} → {self.pod} · {self.etd:%d.%m.%Y}'
+
+
+class ContainerOwner(models.Model):
+    """Справочник владельцев контейнеров (аналогично операторам Ж/Д)."""
+    name = models.CharField(max_length=255, unique=True, verbose_name='Название владельца')
+
+    def __str__(self):
+        return self.name
+
+    class Meta:
+        verbose_name = 'Владелец контейнера'
+        verbose_name_plural = 'Владельцы контейнеров'
+        ordering = ['name']
+
+
+class ContainerRelease(models.Model):
+    """Ставка выдачи контейнера: место выдачи → место сдачи."""
+    owner = models.ForeignKey(
+        ContainerOwner, on_delete=models.PROTECT,
+        verbose_name='Владелец контейнеров', related_name='container_releases',
+    )
+    issue_port = models.ForeignKey(
+        Ports, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Место выдачи (порт)', related_name='container_issues',
+    )
+    issue_city = models.ForeignKey(
+        Cities, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Место выдачи (город)', related_name='container_issues',
+    )
+    container_size = models.ForeignKey(
+        ContainerSizesTypes, on_delete=models.PROTECT,
+        verbose_name='Размер контейнера', related_name='container_releases_as_size',
+        limit_choices_to={'size__isnull': False},
+    )
+    container_type = models.ForeignKey(
+        ContainerSizesTypes, on_delete=models.PROTECT,
+        verbose_name='Тип контейнера', related_name='container_releases_as_type',
+        limit_choices_to={'type__isnull': False},
+    )
+    issue_rate = models.DecimalField(max_digits=12, decimal_places=2, verbose_name='Ставка выдачи')
+    currency = models.ForeignKey(
+        Currencies, on_delete=models.PROTECT,
+        verbose_name='Валюта ставки', related_name='container_release_rates',
+    )
+    free_days = models.PositiveIntegerField(verbose_name='Свободный период пользования, сутки')
+    cnp_daily_cost = models.DecimalField(max_digits=12, decimal_places=2, verbose_name='Стоимость СНП в сутки')
+    return_port = models.ForeignKey(
+        Ports, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Место сдачи (порт)', related_name='container_returns',
+    )
+    return_city = models.ForeignKey(
+        Cities, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Место сдачи (город)', related_name='container_returns',
+    )
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if bool(self.issue_port_id) == bool(self.issue_city_id):
+            errors['issue_port'] = 'Место выдачи: укажите порт или город (ровно одно).'
+        if bool(self.return_port_id) == bool(self.return_city_id):
+            errors['return_port'] = 'Место сдачи: укажите порт или город (ровно одно).'
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self):
+        issue = self.issue_port or self.issue_city
+        target = self.return_port or self.return_city
+        return (f'{self.owner} · {self.container_size.size}/{self.container_type.type} · '
+                f'{issue} → {target} · {self.issue_rate} {self.currency}')
+
+    class Meta:
+        verbose_name = 'Выдача контейнера'
+        verbose_name_plural = 'Выдачи контейнеров'
+        ordering = ['owner__name', 'pk']
+
+
+class AutoDelivery(models.Model):
+    """Авто доставка: место погрузки (порт/город/станция) → произвольный адрес выгрузки."""
+    loading_port = models.ForeignKey(
+        Ports, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Место погрузки (порт)', related_name='auto_deliveries',
+    )
+    loading_city = models.ForeignKey(
+        Cities, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Место погрузки (город)', related_name='auto_deliveries',
+    )
+    loading_station = models.ForeignKey(
+        RailStations, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Место погрузки (станция)', related_name='auto_deliveries',
+    )
+    container_size = models.ForeignKey(
+        ContainerSizesTypes, on_delete=models.PROTECT,
+        verbose_name='Размер контейнера', related_name='auto_deliveries_as_size',
+        limit_choices_to={'size__isnull': False},
+    )
+    container_type = models.ForeignKey(
+        ContainerSizesTypes, on_delete=models.PROTECT,
+        verbose_name='Тип контейнера', related_name='auto_deliveries_as_type',
+        limit_choices_to={'type__isnull': False},
+    )
+    weight = models.DecimalField(max_digits=10, decimal_places=2, verbose_name='Вес, кг')
+    unloading_place = models.TextField(verbose_name='Место выгрузки')
+    comments = models.TextField('Комментарии', blank=True)
+
+    def clean(self):
+        super().clean()
+        chosen = [bool(self.loading_port_id), bool(self.loading_city_id), bool(self.loading_station_id)]
+        if sum(chosen) != 1:
+            raise ValidationError(
+                {'loading_port': 'Место погрузки: укажите порт, город или станцию (ровно одно).'}
+            )
+        if self.weight is not None and self.weight <= 0:
+            raise ValidationError({'weight': 'Вес должен быть больше нуля.'})
+
+    def __str__(self):
+        place = self.loading_port or self.loading_city or self.loading_station
+        return f'{place} → {self.unloading_place} · {self.container_size.size}/{self.container_type.type}'
+
+    class Meta:
+        verbose_name = 'Авто доставка'
+        verbose_name_plural = 'Авто доставки'
+        ordering = ['-pk']

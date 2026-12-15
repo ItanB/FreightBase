@@ -28,7 +28,7 @@ def export_value(obj, key):
         return None
     if key == 'agent':
         return value.agents
-    if key == 'station':
+    if key in ('station', 'loading_station'):
         return value.station
     if isinstance(value, bool):
         return 'Да' if value else 'Нет'
