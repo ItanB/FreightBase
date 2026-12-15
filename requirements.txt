@@ -4,3 +4,4 @@ openpyxl>=3.1.5,<4
 defusedxml>=0.7.1,<1
 whitenoise==6.9.0
 gunicorn==22.0.0
+dj-database-url>=2.1,<3
