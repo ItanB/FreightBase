@@ -6,8 +6,8 @@ from django.contrib.messages.views import SuccessMessageMixin
 from django.db.models import Q
 from .models import (VesselSchedule, FreightRates, LocalCosts, DropOff, RailTariffImport,
                       RailTariffExport, ContainerOwner, ContainerRelease, AutoDelivery,
-                      Ports, Cities, RailStations)
-from .forms import FreightRatesForm, VesselScheduleForm
+                      Ports, Cities, RailStations, ShippingLines, Agents, Operator, Terminals)
+from .forms import FreightRatesForm, VesselScheduleForm, make_directory_form
 
 class FreightRatesListView(ListView):
     model = FreightRates
@@ -715,3 +715,75 @@ class AutoDeliveryDeleteView(TariffDeleteViewMixin, DeleteView):
     model = AutoDelivery
     list_url = 'rates:autodelivery_list'
     success_url = reverse_lazy(list_url)
+
+
+def directory_views(model, prefix, page_title, search_fields=()):
+    """List/create/update/delete pages for a simple reference table (no detail view)."""
+    form_class = make_directory_form(model)
+    list_name, create_name = f'rates:{prefix}_list', f'rates:{prefix}_create'
+    update_name, delete_name = f'rates:{prefix}_update', f'rates:{prefix}_delete'
+    fields = [field for field in model._meta.fields if not field.primary_key]
+    ordering = model._meta.ordering or ('pk',)
+
+    class DirectoryListView(ListView):
+        template_name = 'rates/directory_list.html'
+        paginate_by = 25
+
+        def get_queryset(self):
+            queryset = super().get_queryset().order_by(*ordering)
+            q = self.request.GET.get('q', '').strip()
+            if q and search_fields:
+                search = Q()
+                for field in search_fields:
+                    search |= Q(**{field + '__icontains': q})
+                queryset = queryset.filter(search)
+            return queryset
+
+        def get_context_data(self, **kwargs):
+            context = super().get_context_data(**kwargs)
+            context.update(
+                page_title=page_title, list_name=list_name, create_name=create_name,
+                update_name=update_name, delete_name=delete_name,
+                columns=[field.verbose_name for field in fields],
+                entries=[{'pk': obj.pk, 'values': [getattr(obj, field.name) for field in fields]}
+                         for obj in context['object_list']],
+            )
+            return context
+
+    class DirectoryCreateView(TariffFormViewMixin, CreateView):
+        pass
+
+    class DirectoryUpdateView(TariffFormViewMixin, UpdateView):
+        pass
+
+    class DirectoryDeleteView(TariffDeleteViewMixin, DeleteView):
+        pass
+
+    DirectoryListView.model = model
+    for cls, base_list_url, title in (
+            (DirectoryCreateView, list_name, page_title),
+            (DirectoryUpdateView, list_name, page_title),
+            (DirectoryDeleteView, list_name, page_title)):
+        cls.model = model
+        cls.list_url = base_list_url
+        cls.success_url = reverse_lazy(base_list_url)
+        cls.page_title = title
+    DirectoryCreateView.form_class = form_class
+    DirectoryUpdateView.form_class = form_class
+    return DirectoryListView, DirectoryCreateView, DirectoryUpdateView, DirectoryDeleteView
+
+
+PortsListView, PortsCreateView, PortsUpdateView, PortsDeleteView = directory_views(
+    Ports, 'ports', 'Порт', search_fields=('sea_ports', 'country'))
+TerminalsListView, TerminalsCreateView, TerminalsUpdateView, TerminalsDeleteView = directory_views(
+    Terminals, 'terminals', 'Терминал', search_fields=('terminal', 'port__sea_ports'))
+CitiesListView, CitiesCreateView, CitiesUpdateView, CitiesDeleteView = directory_views(
+    Cities, 'cities', 'Город', search_fields=('name',))
+ShippingLinesListView, ShippingLinesCreateView, ShippingLinesUpdateView, ShippingLinesDeleteView = directory_views(
+    ShippingLines, 'lines', 'Морская линия', search_fields=('lines',))
+AgentsListView, AgentsCreateView, AgentsUpdateView, AgentsDeleteView = directory_views(
+    Agents, 'agents', 'Агент линии', search_fields=('agents', 'line__lines'))
+OperatorsListView, OperatorsCreateView, OperatorsUpdateView, OperatorsDeleteView = directory_views(
+    Operator, 'railoperators', 'Оператор Ж/Д', search_fields=('name',))
+RailStationsListView, RailStationsCreateView, RailStationsUpdateView, RailStationsDeleteView = directory_views(
+    RailStations, 'railstations', 'Железнодорожная станция', search_fields=('station', 'city__name'))

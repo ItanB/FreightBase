@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% block title %}{{ page_title }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <h1>{{ page_title }}</h1>
+    {% if request.can_edit %}
+    <a href="{% url create_name %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить</a>
+    {% endif %}
+</div>
+<form method="get" class="row g-2 mb-4">
+    <div class="col-md-4"><input type="text" name="q" class="form-control" placeholder="Поиск..." value="{{ request.GET.q }}"></div>
+    <div class="col-md-1"><button type="submit" class="btn btn-secondary w-100" aria-label="Фильтровать"><i class="fas fa-filter"></i></button></div>
+    <div class="col-md-1"><a href="{% url list_name %}" class="btn btn-outline-secondary w-100" aria-label="Сбросить"><i class="fas fa-times"></i></a></div>
+</form>
+<div class="table-responsive"><table class="table table-striped table-hover align-middle">
+<thead class="table-dark"><tr><th>ID</th>{% for column in columns %}<th>{{ column }}</th>{% endfor %}{% if request.can_edit %}<th>Действия</th>{% endif %}</tr></thead>
+<tbody>{% for entry in entries %}
+<tr><td>{{ entry.pk }}</td>{% for value in entry.values %}<td class="text-break">{{ value|default:'—' }}</td>{% endfor %}
+{% if request.can_edit %}<td><div class="d-flex gap-1">
+  <a href="{% url update_name entry.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a>
+  <a href="{% url delete_name entry.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a>
+</div></td>{% endif %}</tr>
+{% empty %}<tr><td colspan="99" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+{% include 'rates/tariff_pagination.html' %}
+{% endblock %}

@@ -1,6 +1,8 @@
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3"><h1>{{ title }}</h1>{% if request.can_edit %}
   <div class="d-flex gap-2 flex-wrap">
     {% include 'rates/includes/excel_actions.html' %}
+    <a href="{% url 'rates:railoperators_list' %}" class="btn btn-outline-secondary"><i class="fas fa-train"></i> Операторы</a>
+    <a href="{% url 'rates:railstations_list' %}" class="btn btn-outline-secondary"><i class="fas fa-route"></i> Станции</a>
     <a href="{% url create_url %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить тариф</a>
   </div>
   {% endif %}</div>

@@ -41,7 +41,8 @@ class AccessTests(TestCase):
         urls = [reverse('rates:freight_excel_import'), reverse('rates:freight_excel_template'),
                 reverse('admin:rates_freightrates_add')]
         for kind in ('freightrate', 'railimport', 'railexport', 'localcosts', 'linecharge', 'exchange_rate',
-                     'dropoff', 'schedule', 'containerrelease', 'autodelivery', 'containerowner'):
+                     'dropoff', 'schedule', 'containerrelease', 'autodelivery', 'containerowner',
+                     'ports', 'terminals', 'cities', 'lines', 'agents', 'railoperators', 'railstations'):
             urls.append(reverse(f'rates:{kind}_create'))
             for action in ('update', 'delete'):
                 urls.append(reverse(f'rates:{kind}_{action}', args=[1]))
@@ -182,6 +183,68 @@ class TariffPagesTests(LogistTestCase):
         self.client.force_login(User.objects.get(username='editor'))
         self.assertRedirects(self.client.post(reverse('rates:autodelivery_delete', args=[delivery.pk])), listing)
         self.assertFalse(AutoDelivery.objects.exists())
+
+    def test_reference_directory_pages(self):
+        from .models import Agents, Cities, Operator, Ports, RailStations, ShippingLines
+        cases = [
+            ('ports', Ports, {'country': 'Китай', 'sea_ports': 'Косидо'}, 'Косидо'),
+            ('terminals', Terminals, {'port': self.port.pk, 'terminal': 'Новый терминал'}, 'Новый терминал'),
+            ('cities', Cities, {'name': 'Новый город'}, 'Новый город'),
+            ('lines', ShippingLines, {'lines': 'Новая линия'}, 'Новая линия'),
+            ('agents', Agents, {'line': self.line.pk, 'agents': 'Новый агент'}, 'Новый агент'),
+            ('railoperators', Operator, {'name': 'Новый оператор'}, 'Новый оператор'),
+            ('railstations', RailStations, {'city': self.city.pk, 'station': 'Новая станция'}, 'Новая станция'),
+        ]
+        reader = User.objects.create_user('reader')
+        reader.groups.add(Group.objects.get(name='commerce'))
+        for kind, model, data, shown in cases:
+            with self.subTest(kind=kind):
+                listing = reverse(f'rates:{kind}_list')
+                create = reverse(f'rates:{kind}_create')
+                response = self.client.get(listing)
+                self.assertContains(response, create)
+                self.assertContains(response, 'Добавить')
+                before = model.objects.count()
+                self.assertRedirects(self.client.post(create, data), listing)
+                self.assertContains(self.client.get(listing), shown)
+                again = self.client.post(create, data)
+                self.assertEqual(again.status_code, 200)
+                self.assertTrue(again.context['form'].errors)
+                self.assertEqual(model.objects.count(), before + 1)
+                obj = model.objects.get(sea_ports='Косидо') if kind == 'ports' else model.objects.order_by('-pk').first()
+                update = reverse(f'rates:{kind}_update', args=[obj.pk])
+                rename = {
+                    'ports': {'sea_ports': 'Косидо 2'},
+                    'terminals': {'terminal': 'Терминал 2'},
+                    'cities': {'name': 'Новый город 2'},
+                    'lines': {'lines': 'Новая линия 2'},
+                    'agents': {'agents': 'Новый агент 2'},
+                    'railoperators': {'name': 'Новый оператор 2'},
+                    'railstations': {'station': 'Новая станция 2'},
+                }[kind]
+                self.assertRedirects(self.client.post(update, dict(data, **rename)), listing)
+                self.assertEqual(model.objects.count(), before + 1)
+                final = next(iter(rename.values()))
+                self.client.force_login(reader)
+                listing_response = self.client.get(listing)
+                self.assertContains(listing_response, final)
+                self.assertNotContains(listing_response, '/create/')
+                self.assertEqual(self.client.post(create, data).status_code, 403)
+                self.client.force_login(User.objects.get(username='editor'))
+
+    def test_sections_link_to_reference_directories(self):
+        expected = {
+            'freightrate': ['ports_list', 'terminals_list'],
+            'dropoff': ['cities_list'],
+            'localcosts': ['lines_list', 'agents_list'],
+            'railimport': ['railoperators_list', 'railstations_list'],
+            'railexport': ['railoperators_list', 'railstations_list'],
+        }
+        for kind, names in expected.items():
+            with self.subTest(kind=kind):
+                response = self.client.get(reverse(f'rates:{kind}_list'))
+                for name in names:
+                    self.assertContains(response, reverse(f'rates:{name}'))
 
     def test_filters_and_invalid_input(self):
         for kind, owner, pk in [('localcosts', 'line', self.line.pk), ('railimport', 'operator', self.operator.pk), ('railexport', 'operator', self.operator.pk)]:

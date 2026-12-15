@@ -6,6 +6,8 @@
     {% if request.can_edit %}
   <div class="d-flex gap-2 flex-wrap">
     {% include 'rates/includes/excel_actions.html' with import_url='rates:localcosts_excel_import' export_url='rates:localcosts_excel_export' %}
+    <a href="{% url 'rates:lines_list' %}" class="btn btn-outline-secondary"><i class="fas fa-ship"></i> Линии</a>
+    <a href="{% url 'rates:agents_list' %}" class="btn btn-outline-secondary"><i class="fas fa-user-tie"></i> Агенты</a>
     <a href="{% url 'rates:localcosts_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить сборы</a>
   </div>
   {% endif %}

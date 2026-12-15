@@ -213,3 +213,9 @@ class AutoDeliveryForm(TariffForm):
             'unloading_place': forms.Textarea(attrs={'rows': 2}),
             'comments': forms.Textarea(attrs={'rows': 3}),
         }
+
+
+def make_directory_form(model):
+    """Plain ModelForm for simple reference tables, styled like tariff forms."""
+    meta = type('Meta', (), {'model': model, 'fields': '__all__'})
+    return type(f'{model.__name__}DirectoryForm', (TariffForm,), {'Meta': meta})
