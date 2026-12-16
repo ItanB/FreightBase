@@ -1,0 +1,4 @@
+{
+  "runtime": "python_web",
+  "startCommand": "python manage.py migrate --noinput && gunicorn FreightDBase.wsgi:application --bind 0.0.0.0:$PORT"
+}
