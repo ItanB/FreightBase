@@ -3,6 +3,67 @@
 import django.db.models.deletion
 from django.db import migrations, models
 
+AVAILABILITY_CHOICES = [(1, 'Да'), (0, 'Нет'), (100, 'Меньше 100'), (50, 'Меньше 50'), (20, 'Меньше 20')]
+AVAILABILITY_FIELDS = ('space_available', 'containers_available')
+
+
+def _old_field(name):
+    field = models.BooleanField('Наличие мест' if name == 'space_available' else 'Наличие контейнеров')
+    field.set_attributes_from_name(name)
+    return field
+
+
+def _new_field(name):
+    field = models.PositiveSmallIntegerField(
+        'Наличие мест' if name == 'space_available' else 'Наличие контейнеров',
+        choices=AVAILABILITY_CHOICES,
+    )
+    field.set_attributes_from_name(name)
+    return field
+
+
+def alter_availability_fields(apps, schema_editor):
+    """BooleanField → PositiveSmallIntegerField.
+
+    PostgreSQL не умеет приводить boolean к smallint напрямую, поэтому там
+    меняем тип явно через CASE WHEN. Остальные бэкенды (SQLite) используют
+    штатное приведение schema_editor — на них миграция уже применялась.
+    """
+    model = apps.get_model('rates', 'VesselSchedule')
+    if schema_editor.connection.vendor == 'postgresql':
+        table = schema_editor.quote_name(model._meta.db_table)
+        for name in AVAILABILITY_FIELDS:
+            column = schema_editor.quote_name(name)
+            schema_editor.execute(
+                f'ALTER TABLE {table} ALTER COLUMN {column} TYPE smallint '
+                f'USING (CASE WHEN {column} THEN 1 ELSE 0 END)'
+            )
+    else:
+        # Один общий пересоздаёт таблицу: отдельные alter_field для каждой
+        # колонки откатывают друг друга, потому что состояние модели в
+        # RunPython ещё не обновлено (state_operations выполняются позже).
+        schema_editor._remake_table(
+            model,
+            alter_fields=[(_old_field(name), _new_field(name)) for name in AVAILABILITY_FIELDS],
+        )
+
+
+def restore_boolean_fields(apps, schema_editor):
+    model = apps.get_model('rates', 'VesselSchedule')
+    if schema_editor.connection.vendor == 'postgresql':
+        table = schema_editor.quote_name(model._meta.db_table)
+        for name in AVAILABILITY_FIELDS:
+            column = schema_editor.quote_name(name)
+            schema_editor.execute(
+                f'ALTER TABLE {table} ALTER COLUMN {column} TYPE bool '
+                f'USING {column} <> 0'
+            )
+    else:
+        schema_editor._remake_table(
+            model,
+            alter_fields=[(_new_field(name), _old_field(name)) for name in AVAILABILITY_FIELDS],
+        )
+
 
 class Migration(migrations.Migration):
 
@@ -26,14 +87,21 @@ class Migration(migrations.Migration):
             name='departure_terminal',
             field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='departures', to='rates.terminals', verbose_name='Терминал отправления'),
         ),
-        migrations.AlterField(
-            model_name='vesselschedule',
-            name='containers_available',
-            field=models.PositiveSmallIntegerField(choices=[(1, 'Да'), (0, 'Нет'), (100, 'Меньше 100'), (50, 'Меньше 50'), (20, 'Меньше 20')], verbose_name='Наличие контейнеров'),
-        ),
-        migrations.AlterField(
-            model_name='vesselschedule',
-            name='space_available',
-            field=models.PositiveSmallIntegerField(choices=[(1, 'Да'), (0, 'Нет'), (100, 'Меньше 100'), (50, 'Меньше 50'), (20, 'Меньше 20')], verbose_name='Наличие мест'),
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                migrations.RunPython(alter_availability_fields, restore_boolean_fields),
+            ],
+            state_operations=[
+                migrations.AlterField(
+                    model_name='vesselschedule',
+                    name='containers_available',
+                    field=models.PositiveSmallIntegerField(choices=AVAILABILITY_CHOICES, verbose_name='Наличие контейнеров'),
+                ),
+                migrations.AlterField(
+                    model_name='vesselschedule',
+                    name='space_available',
+                    field=models.PositiveSmallIntegerField(choices=AVAILABILITY_CHOICES, verbose_name='Наличие мест'),
+                ),
+            ],
         ),
     ]
