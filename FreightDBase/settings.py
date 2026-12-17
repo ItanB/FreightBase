@@ -32,29 +32,29 @@ SECRET_KEY = os.getenv(
 # SECURITY WARNING: don't run with debug turned on in production!
 # Локально: DEBUG=true (например, export DEBUG=true или в .env)
 # На Layero: не задавайте — по умолчанию False.
-DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 'yes')
+# DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 'yes')
 
-if DEBUG:
-    # Локальная разработка: runserver сам раздаёт статику, манифест не нужен.
-    STORAGES = {
-        'default': {
-            'BACKEND': 'django.core.files.storage.FileSystemStorage',
-        },
-        'staticfiles': {
-            'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
-        },
-    }
-else:
-    # Production (Layero): WhiteNoise + компрессия/манифест.
-    STORAGES = {
-        'default': {
-            'BACKEND': 'django.core.files.storage.FileSystemStorage',
-        },
-        'staticfiles': {
-            'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
-        },
-    }
-
+# if DEBUG:
+#     # Локальная разработка: runserver сам раздаёт статику, манифест не нужен.
+#     STORAGES = {
+#         'default': {
+#             'BACKEND': 'django.core.files.storage.FileSystemStorage',
+#         },
+#         'staticfiles': {
+#             'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+#         },
+#     }
+# else:
+#     # Production (Layero): WhiteNoise + компрессия/манифест.
+#     STORAGES = {
+#         'default': {
+#             'BACKEND': 'django.core.files.storage.FileSystemStorage',
+#         },
+#         'staticfiles': {
+#             'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+#         },
+#     }
+DEBUG = True
 # Список разрешённых хостов.
 # Пробелы после запятых обрезаются через strip(), пустые элементы отбрасываются.
 ALLOWED_HOSTS = [
