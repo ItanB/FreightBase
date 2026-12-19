@@ -13,7 +13,8 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from .forms import FreightRatesForm
-from .models import Agents, Cities, ContainerSizesTypes, Currencies, FreightRates, FreightTerm, Ports, ShippingLines, Terminals
+from .models import (Agents, Cities, ContainerSizesTypes, Currencies, FreightRates, FreightTerm,
+                     PickUp, Ports, ShippingLines, Terminals)
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_EXPANDED_BYTES = 40 * 1024 * 1024
@@ -40,6 +41,10 @@ COLUMNS = [
     ('comments', 'Комментарий', False),
     ('drop_off_included', 'Drop off включён', False),
     ('city', 'Город drop off', False),
+    ('from_forwarder', 'От агента/экспедитора', False),
+    ('pick_up', 'Pick-up', False),
+    ('pick_up_included', 'Ставка уже включает pick up', False),
+    ('thc_3d_included', 'Включить THC 3-й категории', False),
 ]
 
 
@@ -272,16 +277,35 @@ def prepare_row(row, directories):
         raise ValueError('Условие в POL должно быть FI или LI, а в POD — FO или LO.')
     city = d.find(d.cities, row.get('city'), 'name', 'Город drop off', optional=True)
     included = read_bool(row.get('drop_off_included'))
+    rate_from = read_date(row.get('valid_from'), 'Дата начала действия')
+    ownership = text(row.get('container_ownership')).upper()
+    # Pick-up: по городу из ячейки, линии, контейнеру и дате действия ставки.
+    pick_city = d.find(d.cities, row.get('pick_up'), 'name', 'Pick-up', optional=True)
+    pick_up = None
+    if pick_city:
+        pick_up = PickUp.objects.filter(
+            line=line, city=pick_city,
+            container_size=container, container_type=container,
+            container_ownership__iexact=ownership,
+            valid_from__lte=rate_from, valid_to__gte=rate_from,
+        ).order_by('-valid_from').first()
+        if pick_up is None:
+            raise ValueError(f'Тариф Pick-up для города «{pick_city.name}» не найден '
+                             '(проверьте линию, контейнер, принадлежность и даты).')
     form_data = {
-        'valid_from': read_date(row.get('valid_from'), 'Дата начала действия').isoformat(),
+        'valid_from': rate_from.isoformat(),
         'valid_to': read_date(row.get('valid_to'), 'Дата окончания действия').isoformat(),
         'shipping_line': line.pk, 'agent': agent.pk if agent else '', 'pol': pol.pk, 'pod': pod.pk,
         'container_size': container.pk, 'container_type': container.pk,
-        'container_ownership': text(row.get('container_ownership')).upper(),
+        'container_ownership': ownership,
         'freight_rate': str(read_amount(row.get('freight_rate'))), 'currency': currency.pk,
         'freight_terms_in_pol': pol_term.pk, 'freight_terms_in_pod': pod_term.pk,
         'special_rate_note': text(row.get('special_rate_note')), 'comments': text(row.get('comments')),
         'city': city.pk if city else '', 'drop_off_included': included, 'terminal': terminal.pk if terminal else '',
+        'from_forwarder': text(row.get('from_forwarder')),
+        'pick_up': pick_up.pk if pick_up else '',
+        'pick_up_included': read_bool(row.get('pick_up_included'), 'Ставка уже включает pick up'),
+        'thc_3d_included': read_bool(row.get('thc_3d_included'), 'Включить THC 3-й категории'),
     }
     form = ImportFreightForm(data=form_data)
     if not form.is_valid():
@@ -298,7 +322,8 @@ def duplicate_key(obj):
     return (obj.valid_from, obj.valid_to, obj.shipping_line_id, obj.agent_id, obj.pol_id, obj.pod_id,
             normal(obj.container_size.size), normal(obj.container_type.type), normal(obj.container_ownership),
             obj.freight_rate, obj.currency_id, obj.freight_terms_in_pol_id, obj.freight_terms_in_pod_id,
-            text(obj.special_rate_note), text(obj.comments), obj.drop_off_included, obj.city_id, obj.terminal_id)
+            text(obj.special_rate_note), text(obj.comments), obj.drop_off_included, obj.city_id, obj.terminal_id,
+            text(obj.from_forwarder), obj.pick_up_id, obj.pick_up_included, obj.thc_3d_included)
 
 
 def existing_duplicate(obj):
@@ -311,6 +336,8 @@ def existing_duplicate(obj):
         freight_rate=obj.freight_rate, currency_id=obj.currency_id,
         freight_terms_in_pol_id=obj.freight_terms_in_pol_id, freight_terms_in_pod_id=obj.freight_terms_in_pod_id,
         drop_off_included=obj.drop_off_included, city_id=obj.city_id, terminal_id=obj.terminal_id,
+        from_forwarder=text(obj.from_forwarder), pick_up_id=obj.pick_up_id,
+        pick_up_included=obj.pick_up_included, thc_3d_included=obj.thc_3d_included,
     )
     for field in ('special_rate_note', 'comments'):
         value = getattr(obj, field) or ''

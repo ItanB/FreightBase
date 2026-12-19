@@ -1,0 +1,41 @@
+{% if request.can_edit %}
+<div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+    <span class="text-muted" id="bulk-count">Отмечено: 0</span>
+    <button type="button" class="btn btn-sm btn-outline-danger" onclick="fbBulkDelete()"><i class="fas fa-trash"></i> Удалить выбранные</button>
+    <button type="button" class="btn btn-sm btn-outline-primary" onclick="document.getElementById('bulk-edit').classList.toggle('d-none')"><i class="fas fa-edit"></i> Изменить выбранные</button>
+</div>
+<div id="bulk-edit" class="border rounded p-3 mb-2 d-none">
+    <div class="row g-2 align-items-end">
+        <div class="col-md-4">
+            <label class="form-label small" for="bulk-field">Поле</label>
+            <select name="field" id="bulk-field" class="form-select form-select-sm">
+                {% for f in bulk_field_defs %}<option value="{{ f.key }}">{{ f.label }}</option>{% endfor %}
+            </select>
+        </div>
+        {% for f in bulk_field_defs %}
+        <div class="col-md-4 bulk-val{% if not forloop.first %} d-none{% endif %}" data-field="{{ f.key }}">
+            <label class="form-label small">{{ f.label }}</label>
+            {% if f.type == 'date' %}
+            <input type="date" name="value_{{ f.key }}" class="form-control form-control-sm">
+            {% elif f.type == 'amount' %}
+            <input type="text" inputmode="decimal" name="value_{{ f.key }}" class="form-control form-control-sm" placeholder="0,00">
+            {% elif f.type == 'currency' or f.type == 'lookup' %}
+            <select name="value_{{ f.key }}" class="form-select form-select-sm"><option value="">—</option>
+                {% for pk, caption in f.choices %}<option value="{{ pk }}">{{ caption }}</option>{% endfor %}
+            </select>
+            {% elif f.type == 'flag' %}
+            <select name="value_{{ f.key }}" class="form-select form-select-sm">
+                <option value="1">Включить</option>
+                <option value="0">Выключить</option>
+            </select>
+            {% else %}
+            <input type="text" name="value_{{ f.key }}" class="form-control form-control-sm">
+            {% endif %}
+        </div>
+        {% endfor %}
+        <div class="col-md-4">
+            <button type="submit" name="action" value="update" class="btn btn-primary btn-sm"><i class="fas fa-check"></i> Применить к выбранным</button>
+        </div>
+    </div>
+</div>
+{% endif %}

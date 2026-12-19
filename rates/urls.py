@@ -2,6 +2,7 @@ from django.contrib.auth.views import LoginView, LogoutView
 from django.urls import path
 
 from . import models
+from .bulk import tariff_bulk
 from .excel_export import excel_export
 from .views import (
     FreightRatesListView, FreightRatesCreateView, excel_import, excel_template,
@@ -9,6 +10,7 @@ from .views import (
     ScheduleListView, ScheduleCreateView, ScheduleUpdateView, ScheduleDeleteView,
     FreightRatesUpdateView, FreightRatesDeleteView,
     DropOffListView, DropOffCreateView, DropOffUpdateView, DropOffDeleteView,
+    PickUpListView, PickUpCreateView, PickUpUpdateView, PickUpDeleteView,
     ExchangeRateListView, ExchangeRateCreateView, ExchangeRateUpdateView, ExchangeRateDeleteView,
     LocalCostLineChargeListView, LineChargeCreateView, LineChargeUpdateView, LineChargeDeleteView,
     LocalCostsListView, LocalCostsCreateView, LocalCostsUpdateView, LocalCostsDeleteView,
@@ -31,6 +33,8 @@ app_name = 'rates'
 urlpatterns = [
     path('', FreightRatesListView.as_view(), name='home'),
     path('freight/', FreightRatesListView.as_view(), name='freightrate_list'),
+    path('freight/bulk/', tariff_bulk, {'kind': 'freight'}, name='freightrate_bulk'),
+    path('bulk/<kind>/', tariff_bulk, name='tariff_bulk'),
     path('schedule/', ScheduleListView.as_view(), name='schedule_list'),
     path('schedule/create/', ScheduleCreateView.as_view(), name='schedule_create'),
     path('schedule/<int:pk>/', RateDetailView.as_view(
@@ -65,6 +69,12 @@ urlpatterns = [
         model=models.DropOff, list_url='rates:dropoff_list'), name='dropoff_detail'),
     path('freight/dropoff/<int:pk>/edit/', DropOffUpdateView.as_view(), name='dropoff_update'),
     path('freight/dropoff/<int:pk>/delete/', DropOffDeleteView.as_view(), name='dropoff_delete'),
+    path('freight/pickup_list', PickUpListView.as_view(), name='pickup_list'),
+    path('freight/pickup/create/', PickUpCreateView.as_view(), name='pickup_create'),
+    path('freight/pickup/<int:pk>/', RateDetailView.as_view(
+        model=models.PickUp, list_url='rates:pickup_list'), name='pickup_detail'),
+    path('freight/pickup/<int:pk>/edit/', PickUpUpdateView.as_view(), name='pickup_update'),
+    path('freight/pickup/<int:pk>/delete/', PickUpDeleteView.as_view(), name='pickup_delete'),
     path('freight/linecharges/', LocalCostLineChargeListView.as_view(), name='linecharge_list'),
     path('freight/linecharges/create/', LineChargeCreateView.as_view(), name='linecharge_create'),
     path('freight/linecharges/<int:pk>/', RateDetailView.as_view(
@@ -88,6 +98,8 @@ urlpatterns = [
     path('freight/ports/<int:pk>/edit/', PortsUpdateView.as_view(), name='ports_update'),
     path('freight/ports/<int:pk>/delete/', PortsDeleteView.as_view(), name='ports_delete'),
     path('freight/terminals/', TerminalsListView.as_view(), name='terminals_list'),
+    path('freight/terminals/<int:pk>/', RateDetailView.as_view(
+        model=models.Terminals, list_url='rates:terminals_list'), name='terminals_detail'),
     path('freight/terminals/create/', TerminalsCreateView.as_view(), name='terminals_create'),
     path('freight/terminals/<int:pk>/edit/', TerminalsUpdateView.as_view(), name='terminals_update'),
     path('freight/terminals/<int:pk>/delete/', TerminalsDeleteView.as_view(), name='terminals_delete'),
@@ -96,6 +108,8 @@ urlpatterns = [
     path('freight/cities/<int:pk>/edit/', CitiesUpdateView.as_view(), name='cities_update'),
     path('freight/cities/<int:pk>/delete/', CitiesDeleteView.as_view(), name='cities_delete'),
     path('freight/lines/', ShippingLinesListView.as_view(), name='lines_list'),
+    path('freight/lines/<int:pk>/', RateDetailView.as_view(
+        model=models.ShippingLines, list_url='rates:lines_list'), name='lines_detail'),
     path('freight/lines/create/', ShippingLinesCreateView.as_view(), name='lines_create'),
     path('freight/lines/<int:pk>/edit/', ShippingLinesUpdateView.as_view(), name='lines_update'),
     path('freight/lines/<int:pk>/delete/', ShippingLinesDeleteView.as_view(), name='lines_delete'),
@@ -108,6 +122,8 @@ urlpatterns = [
     path('freight/rail-operators/<int:pk>/edit/', OperatorsUpdateView.as_view(), name='railoperators_update'),
     path('freight/rail-operators/<int:pk>/delete/', OperatorsDeleteView.as_view(), name='railoperators_delete'),
     path('freight/rail-stations/', RailStationsListView.as_view(), name='railstations_list'),
+    path('freight/rail-stations/<int:pk>/', RateDetailView.as_view(
+        model=models.RailStations, list_url='rates:railstations_list'), name='railstations_detail'),
     path('freight/rail-stations/create/', RailStationsCreateView.as_view(), name='railstations_create'),
     path('freight/rail-stations/<int:pk>/edit/', RailStationsUpdateView.as_view(), name='railstations_update'),
     path('freight/rail-stations/<int:pk>/delete/', RailStationsDeleteView.as_view(), name='railstations_delete'),

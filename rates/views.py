@@ -4,9 +4,10 @@ from django.urls import reverse_lazy
 from django.views.generic import ListView, CreateView, UpdateView, DeleteView, DetailView
 from django.contrib.messages.views import SuccessMessageMixin
 from django.db.models import Q
-from .models import (VesselSchedule, FreightRates, LocalCosts, DropOff, RailTariffImport,
+from .models import (VesselSchedule, FreightRates, LocalCosts, DropOff, PickUp, RailTariffImport,
                       RailTariffExport, ContainerOwner, ContainerRelease, AutoDelivery,
                       Ports, Cities, RailStations, ShippingLines, Agents, Operator, Terminals)
+from .bulk import build_bulk_context
 from .forms import FreightRatesForm, VesselScheduleForm, make_directory_form
 
 class FreightRatesListView(ListView):
@@ -14,6 +15,11 @@ class FreightRatesListView(ListView):
     template_name = 'rates/freightrate_list.html'
     context_object_name = 'rates'
     paginate_by = 25
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context.update(build_bulk_context('freight'))
+        return context
 
     def get_queryset(self):
         queryset = super().get_queryset().select_related(
@@ -69,6 +75,11 @@ class FreightCalculationFormMixin:
         elif kwargs.get('preview_instance'):
             context['calculation'] = instance.calculation
             context['calculation_currency'] = instance.currency
+        if isinstance(instance, FreightRates):
+            context['thc3'] = {'amount': instance.thc_3d_cat,
+                               'currency': instance.thc_3d_cat_currency,
+                               'included': instance.thc_3d_included}
+            context['drop_included'] = instance.drop_off_included
         return context
 
     def post(self, request, *args, **kwargs):
@@ -86,6 +97,22 @@ class FreightRatesCreateView(FreightCalculationFormMixin, SuccessMessageMixin, C
     form_class = FreightRatesForm
     template_name = 'rates/freightrate_form.html'
     success_url = reverse_lazy('rates:freightrate_list')
+
+    def get_initial(self):
+        initial = super().get_initial()
+        # ?copy_from=<pk> — предзаполнение формы копией существующей ставки.
+        pk = self.request.GET.get('copy_from')
+        if pk:
+            try:
+                source = FreightRates.objects.get(pk=pk)
+            except (FreightRates.DoesNotExist, ValueError, TypeError):
+                return initial
+            for field in source._meta.fields:
+                if field.primary_key:
+                    continue
+                # Ключ initial — имя поля формы (для FK оно != attname).
+                initial[field.name] = getattr(source, field.name)
+        return initial
     success_message = 'Ставка успешно создана.'
 
 class FreightRatesUpdateView(FreightCalculationFormMixin, SuccessMessageMixin, UpdateView):
@@ -100,6 +127,20 @@ class FreightRatesDeleteView(SuccessMessageMixin, DeleteView):
     template_name = 'rates/freightrate_confirm_delete.html'
     success_url = reverse_lazy('rates:freightrate_list')
     success_message = 'Ставка удалена.'
+
+
+# Модель → имя URL создания для кнопки «Создать копию» (директории не копируются).
+COPY_CREATE_URLS = {
+    FreightRates: 'rates:freightrate_create',
+    VesselSchedule: 'rates:schedule_create',
+    LocalCosts: 'rates:localcosts_create',
+    DropOff: 'rates:dropoff_create',
+    PickUp: 'rates:pickup_create',
+    RailTariffImport: 'rates:railimport_create',
+    RailTariffExport: 'rates:railexport_create',
+    ContainerRelease: 'rates:containerrelease_create',
+    AutoDelivery: 'rates:autodelivery_create',
+}
 
 
 class RateDetailView(DetailView):
@@ -131,9 +172,13 @@ class RateDetailView(DetailView):
             fields.append((field.verbose_name, value))
         context.update(title=self.model._meta.verbose_name, fields=fields, list_url=self.list_url)
         if isinstance(rate, FreightRates):
-            context.update(calculation=rate.calculation, calculation_currency=rate.currency)
+            context.update(calculation=rate.calculation, calculation_currency=rate.currency,
+                           thc3={'amount': rate.thc_3d_cat, 'currency': rate.thc_3d_cat_currency,
+                                 'included': rate.thc_3d_included},
+                           drop_included=rate.drop_off_included)
         elif isinstance(rate, LocalCosts):
             context['charges'] = rate.line_charges.select_related('currency')
+        context['copy_url'] = COPY_CREATE_URLS.get(self.model)
         return context
 
 
@@ -141,13 +186,14 @@ from django.db.models import Prefetch
 from django.utils.dateparse import parse_date
 from .models import ShippingLines, Ports, Operator, Cities, LocalCostLineCharge, ExchangeRate
 from .forms import (LocalCostsForm, RailTariffImportForm, RailTariffExportForm,
-                    DropOffForm, LocalCostLineChargeForm, ExchangeRateForm,
+                    DropOffForm, PickUpForm, LocalCostLineChargeForm, ExchangeRateForm,
                     ContainerOwnerForm, ContainerReleaseForm, AutoDeliveryForm)
 
 
 class FilteredTariffListView(ListView):
     context_object_name = 'rates'
     paginate_by = 25
+    bulk_kind = None
     related_fields = ()
     search_fields = ()
     filter_fields = ()
@@ -179,11 +225,14 @@ class FilteredTariffListView(ListView):
         context = super().get_context_data(**kwargs)
         context['filter_params'] = self.request.GET
         context['ports'] = Ports.objects.order_by('sea_ports', 'country')
+        if self.bulk_kind:
+            context.update(build_bulk_context(self.bulk_kind))
         return context
 
 
 class LocalCostsListView(FilteredTariffListView):
     model = LocalCosts
+    bulk_kind = 'localcosts'
     template_name = 'rates/localcosts_list.html'
     related_fields = ('line', 'agent', 'port', 'terminal', 'container_size', 'container_type', 'currency_thc', 'currency_thc_3d_cat')
     search_fields = ('line__lines', 'agent__agents', 'port__sea_ports', 'terminal__terminal')
@@ -213,6 +262,7 @@ class RailTariffListView(FilteredTariffListView):
 
 
 class RailTariffImportListView(RailTariffListView):
+    bulk_kind = 'railimport'
     related_fields = RailTariffListView.related_fields + ('terminal',)
     search_fields = RailTariffListView.search_fields + ('terminal__terminal',)
     model = RailTariffImport
@@ -220,6 +270,7 @@ class RailTariffImportListView(RailTariffListView):
 
 
 class RailTariffExportListView(RailTariffListView):
+    bulk_kind = 'railexport'
     model = RailTariffExport
     template_name = 'rates/railexport_list.html'
 
@@ -227,6 +278,22 @@ class RailTariffExportListView(RailTariffListView):
 class TariffFormViewMixin(SuccessMessageMixin):
     template_name = 'rates/tariff_form.html'
     success_message = 'Запись сохранена.'
+
+    def get_initial(self):
+        initial = super().get_initial()
+        # ?copy_from=<pk> — предзаполнение формы копией существующей записи.
+        pk = self.request.GET.get('copy_from')
+        if pk:
+            try:
+                source = self.model.objects.get(pk=pk)
+            except (self.model.DoesNotExist, ValueError, TypeError):
+                return initial
+            for field in source._meta.fields:
+                if field.primary_key:
+                    continue
+                # Ключ initial — имя поля формы (для FK оно != attname).
+                initial[field.name] = getattr(source, field.name)
+        return initial
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -246,6 +313,7 @@ class TariffDeleteViewMixin:
 
 class ScheduleListView(FilteredTariffListView):
     model = VesselSchedule
+    bulk_kind = 'schedule'
     template_name = 'rates/schedule_list.html'
     related_fields = ('line', 'pol', 'pod', 'departure_terminal', 'arrival_terminal')
     search_fields = ('vessel', 'line__lines', 'pol__sea_ports', 'pod__sea_ports',
@@ -350,6 +418,7 @@ class RailExportDeleteView(TariffDeleteViewMixin, DeleteView):
 
 class DropOffListView(FilteredTariffListView):
     model = DropOff
+    bulk_kind = 'dropoff'
     template_name = 'rates/dropoff_list.html'
     related_fields = ('line', 'city', 'container_size', 'container_type')
     search_fields = ('line__lines', 'city__name')
@@ -381,6 +450,43 @@ class DropOffUpdateView(TariffFormViewMixin, UpdateView):
 class DropOffDeleteView(TariffDeleteViewMixin, DeleteView):
     model = DropOff
     list_url = 'rates:dropoff_list'
+    success_url = reverse_lazy(list_url)
+
+
+class PickUpListView(FilteredTariffListView):
+    model = PickUp
+    bulk_kind = 'pickup'
+    template_name = 'rates/pickup_list.html'
+    related_fields = ('line', 'city', 'container_size', 'container_type')
+    search_fields = ('line__lines', 'city__name')
+    filter_fields = ('line', 'city')
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['lines'] = ShippingLines.objects.order_by('lines')
+        context['cities'] = Cities.objects.all()
+        return context
+
+
+class PickUpCreateView(TariffFormViewMixin, CreateView):
+    model = PickUp
+    form_class = PickUpForm
+    list_url = 'rates:pickup_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Стоимость Pick-up'
+
+
+class PickUpUpdateView(TariffFormViewMixin, UpdateView):
+    model = PickUp
+    form_class = PickUpForm
+    list_url = 'rates:pickup_list'
+    success_url = reverse_lazy(list_url)
+    page_title = 'Стоимость Pick-up'
+
+
+class PickUpDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = PickUp
+    list_url = 'rates:pickup_list'
     success_url = reverse_lazy(list_url)
 
 
@@ -562,7 +668,8 @@ def route_calculator_excel(search, rows):
                'Ставка ЖД', 'Валюта ЖД', 'Оператор', 'Станция', 'Вес', 'Охрана включена',
                'Стоимость охраны', 'Валюта охраны', 'Drop-off', 'Ставка авто', 'Валюта авто',
                'Итог USD', 'Итог RUB', 'Статус и предупреждения', 'Доставка от порта', 'Дата расчёта',
-               'Терминал POD', 'Выход (ETD)', 'Судно', 'Места', 'Контейнеры', 'Cut-off', 'ETA']
+               'Терминал POD', 'Выход (ETD)', 'Судно', 'Места', 'Контейнеры', 'Cut-off', 'ETA',
+               'Город отправления', 'Адрес отправления', 'Финальный адрес', 'Спец. ставка', 'Контейнер SOC']
     sheet.append(headers)
     for cell in sheet[1]:
         cell.font = Font(bold=True, color='FFFFFF')
@@ -572,14 +679,18 @@ def route_calculator_excel(search, rows):
         freight, rail, opt = row['freight'], row['rail'], row['opts']
         container = f'{freight.container_size.size}/{freight.container_type.type}/{freight.container_ownership or "—"}'
         values = [safe(freight.pol.sea_ports), safe(freight.pod.sea_ports), row['calculation']['total'],
-                  safe(freight.currency.currency), safe(freight.shipping_line.lines), safe(container), safe(row['city'].name),
+                  safe(freight.currency.currency), safe(freight.shipping_line.lines), safe(container), safe(row['city'].name if row['city'] else ''),
                   rail.rate if rail else None, safe(rail.rate_currency.currency) if rail else '',
                   safe(rail.operator.name) if rail else '', safe(rail.station.station) if rail else '',
                   safe(rail.get_weight_choice_display()) if rail else '', 'Да' if opt['security'] and rail else 'Нет',
                   rail.security_cost if rail and opt['security'] else None,
                   safe(rail.security_currency.currency) if rail and opt['security'] else '',
                   'Уже включён' if freight.drop_off_included else ('Да' if opt['drop'] else 'Нет'),
-                  opt.get('auto_amount'), opt['auto_currency'] if opt.get('auto_amount') is not None else '',
+                  (row['auto_final'].delivery_cost
+                   if row.get('auto_final') and not opt.get('manual') else opt.get('auto_amount')),
+                  (row['auto_final'].currency.currency
+                   if row.get('auto_final') and not opt.get('manual')
+                   else (opt['auto_currency'] if opt.get('auto_amount') is not None else '')),
                   row['total_usd'], row['total_rub'], safe('; '.join(row['warnings']) or 'Полный итог'),
                   'Авто от порта' if row['opts'].get('auto_port') else 'Ж/Д', search['date']]
         sailings = row['sailings']
@@ -591,6 +702,15 @@ def route_calculator_excel(search, rows):
             '\n'.join(s.get_containers_available_display() for s in sailings),
             '\n'.join(s.cut_off.strftime('%d.%m.%Y') for s in sailings),
             '\n'.join(s.eta.strftime('%d.%m.%Y') for s in sailings),
+        ])
+        origin_city = search.get('origin_city')
+        values.extend([
+            safe(origin_city.name) if origin_city else '',
+            safe(search.get('origin_address')),
+            safe(row.get('final_address')),
+            safe(freight.special_rate_note),
+            (f"{row['soc']['amount']} {row['soc']['currency'].currency} · {row['soc']['release'].owner}"
+             if row.get('soc') else ''),
         ])
         sheet.append(values)
         for cell in sheet[sheet.max_row][-6:]:
@@ -647,6 +767,7 @@ class ContainerOwnerDeleteView(TariffDeleteViewMixin, DeleteView):
 
 class ContainerReleaseListView(FilteredTariffListView):
     model = ContainerRelease
+    bulk_kind = 'containerrelease'
     template_name = 'rates/containerrelease_list.html'
     related_fields = ('owner', 'container_size', 'container_type', 'currency',
                       'issue_port', 'issue_city', 'return_port', 'return_city')
@@ -686,6 +807,7 @@ class ContainerReleaseDeleteView(TariffDeleteViewMixin, DeleteView):
 
 class AutoDeliveryListView(FilteredTariffListView):
     model = AutoDelivery
+    bulk_kind = 'autodelivery'
     template_name = 'rates/autodelivery_list.html'
     related_fields = ('container_size', 'container_type', 'loading_port',
                       'loading_city', 'loading_station')
@@ -718,12 +840,14 @@ class AutoDeliveryDeleteView(TariffDeleteViewMixin, DeleteView):
     success_url = reverse_lazy(list_url)
 
 
-def directory_views(model, prefix, page_title, search_fields=()):
-    """List/create/update/delete pages for a simple reference table (no detail view)."""
+def directory_views(model, prefix, page_title, search_fields=(), detail_field=None):
+    """List/create/update/delete pages for a simple reference table."""
     form_class = make_directory_form(model)
     list_name, create_name = f'rates:{prefix}_list', f'rates:{prefix}_create'
     update_name, delete_name = f'rates:{prefix}_update', f'rates:{prefix}_delete'
     fields = [field for field in model._meta.fields if not field.primary_key]
+    detail_name = f'rates:{prefix}_detail' if detail_field else None
+    detail_index = [field.name for field in fields].index(detail_field) if detail_field else None
     ordering = model._meta.ordering or ('pk',)
 
     class DirectoryListView(ListView):
@@ -745,6 +869,7 @@ def directory_views(model, prefix, page_title, search_fields=()):
             context.update(
                 page_title=page_title, list_name=list_name, create_name=create_name,
                 update_name=update_name, delete_name=delete_name,
+                detail_name=detail_name, detail_index=detail_index,
                 columns=[field.verbose_name for field in fields],
                 entries=[{'pk': obj.pk, 'values': [getattr(obj, field.name) for field in fields]}
                          for obj in context['object_list']],
@@ -777,14 +902,16 @@ def directory_views(model, prefix, page_title, search_fields=()):
 PortsListView, PortsCreateView, PortsUpdateView, PortsDeleteView = directory_views(
     Ports, 'ports', 'Порт', search_fields=('sea_ports', 'country'))
 TerminalsListView, TerminalsCreateView, TerminalsUpdateView, TerminalsDeleteView = directory_views(
-    Terminals, 'terminals', 'Терминал', search_fields=('terminal', 'port__sea_ports'))
+    Terminals, 'terminals', 'Терминал', search_fields=('terminal', 'port__sea_ports'),
+    detail_field='terminal')
 CitiesListView, CitiesCreateView, CitiesUpdateView, CitiesDeleteView = directory_views(
     Cities, 'cities', 'Город', search_fields=('name',))
 ShippingLinesListView, ShippingLinesCreateView, ShippingLinesUpdateView, ShippingLinesDeleteView = directory_views(
-    ShippingLines, 'lines', 'Морская линия', search_fields=('lines',))
+    ShippingLines, 'lines', 'Морская линия', search_fields=('lines',), detail_field='lines')
 AgentsListView, AgentsCreateView, AgentsUpdateView, AgentsDeleteView = directory_views(
     Agents, 'agents', 'Агент линии', search_fields=('agents', 'line__lines'))
 OperatorsListView, OperatorsCreateView, OperatorsUpdateView, OperatorsDeleteView = directory_views(
     Operator, 'railoperators', 'Оператор Ж/Д', search_fields=('name',))
 RailStationsListView, RailStationsCreateView, RailStationsUpdateView, RailStationsDeleteView = directory_views(
-    RailStations, 'railstations', 'Железнодорожная станция', search_fields=('station', 'city__name'))
+    RailStations, 'railstations', 'Железнодорожная станция', search_fields=('station', 'city__name'),
+    detail_field='station')

@@ -15,14 +15,19 @@
     <div class="col-md-1"><button type="submit" class="btn btn-secondary w-100" aria-label="Фильтровать"><i class="fas fa-filter"></i></button></div>
     <div class="col-md-1"><a href="{% url 'rates:autodelivery_list' %}" class="btn btn-outline-secondary w-100" aria-label="Сбросить"><i class="fas fa-times"></i></a></div>
 </form>
+<form method="post" id="bulk-form">{% csrf_token %}
+{% include 'rates/includes/bulk_toolbar.html' %}
 <div class="table-responsive"><table class="table table-striped table-hover align-middle">
-<thead class="table-dark"><tr><th>ID</th><th>Место погрузки</th><th>Контейнер</th><th>Вес, кг</th><th>Место выгрузки</th><th>Комментарии</th><th>Действия</th></tr></thead>
+<thead class="table-dark"><tr>{% if request.can_edit %}<th style="width:36px"><input type="checkbox" id="bulk-select-all" class="form-check-input" title="Отметить все"></th>{% endif %}<th>ID</th><th>Место погрузки</th><th>Контейнер</th><th>Вес, кг</th><th>Место выгрузки</th><th>Ставка</th><th>Валюта</th><th>Комментарии</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
 <tbody>{% for rate in rates %}
-<tr><td>{{ rate.pk }}</td>
-<td>{% if rate.loading_port %}{{ rate.loading_port }}{% elif rate.loading_city %}{{ rate.loading_city }}{% else %}{{ rate.loading_station }}{% endif %}</td>
+<tr>{% if request.can_edit %}<td><input type="checkbox" class="form-check-input bulk-select" name="selected" value="{{ rate.pk }}"></td>{% endif %}<td>{{ rate.pk }}</td>
+<td>{% if rate.loading_port %}{{ rate.loading_port }}{% elif rate.loading_city %}{{ rate.loading_city }}{% elif rate.loading_station %}<a href="{% url 'rates:railstations_detail' rate.loading_station_id %}">{{ rate.loading_station }}</a>{% endif %}</td>
 <td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td><td>{{ rate.weight }}</td>
-<td class="text-break">{{ rate.unloading_place }}</td><td class="text-break">{{ rate.comments|default:'—' }}</td>
-<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:autodelivery_detail' update_url='rates:autodelivery_update' delete_url='rates:autodelivery_delete' %}</td></tr>
-{% empty %}<tr><td colspan="7" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+<td class="text-break">{{ rate.unloading_place }}</td><td>{{ rate.delivery_cost|default:'—' }}</td><td>{% if rate.currency %}{{ rate.currency.currency }}{% else %}—{% endif %}</td><td class="text-break">{{ rate.comments|default:'—' }}</td>
+<td class="text-nowrap">{{ rate.valid_from|date:'d.m.Y' }}</td><td class="text-nowrap">{{ rate.valid_to|date:'d.m.Y' }}</td>
+<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:autodelivery_detail' update_url='rates:autodelivery_update' delete_url='rates:autodelivery_delete' copy_url='rates:autodelivery_create' %}</td></tr>
+{% empty %}<tr><td colspan="{% if request.can_edit %}12{% else %}11{% endif %}" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+</form>
 {% include 'rates/tariff_pagination.html' %}
+{% include 'rates/includes/bulk_scripts.html' %}
 {% endblock %}

@@ -57,16 +57,20 @@ SPECS = {
     'containerrelease': ImportSpec(
         ContainerRelease, 'Контейнеры — выдача',
         ('owner', 'issue_port', 'issue_city', 'container_size', 'container_type',
-         'issue_rate', 'currency', 'free_days', 'cnp_daily_cost', 'return_port', 'return_city'),
+         'issue_rate', 'currency', 'free_days', 'cnp_daily_cost', 'return_port', 'return_city',
+         'valid_from', 'valid_to'),
         'Владелец берётся из справочника владельцев контейнеров. Для места выдачи и места сдачи заполните '
-        'порт или город — ровно одно из двух. Свободный период — целое число суток.',
+        'порт или город — ровно одно из двух. Свободный период — целое число суток. '
+        'Даты действия — в конце; если пусто, берутся значения по умолчанию.',
     ),
     'autodelivery': ImportSpec(
         AutoDelivery, 'Авто доставка',
         ('loading_port', 'loading_city', 'loading_station', 'container_size', 'container_type',
-         'weight', 'unloading_place', 'comments'),
+         'weight', 'unloading_place', 'comments', 'delivery_cost', 'currency',
+         'valid_from', 'valid_to'),
         'Место погрузки: порт, город или станция — ровно одно. Вес в кг больше нуля. '
-        'Место выгрузки — произвольный адрес. Комментарии необязательны.',
+        'Место выгрузки — произвольный адрес. Ставка и валюта — для расчёта в калькуляторе. '
+        'Комментарии необязательны. Даты действия — в конце; если пусто, берутся значения по умолчанию.',
     ),
     'schedule': ImportSpec(
         VesselSchedule, 'Расписание судозаходов',
@@ -125,9 +129,15 @@ class TariffDirectory(Directory):
         data = {}
         for key, label, required in columns:
             value = row.get(key)
+            field = spec.model._meta.get_field(key)
+            # Новые даты в «Авто»/«Контейнерах»: пустая ячейка → значение по умолчанию.
+            if (key in ('valid_from', 'valid_to') and not text(value)
+                    and field.has_default()
+                    and spec.model in (AutoDelivery, ContainerRelease)):
+                data[key] = field.get_default()
+                continue
             if required and not text(value):
                 raise ValueError(f'{label}: значение обязательно.')
-            field = spec.model._meta.get_field(key)
             if field.many_to_one and field.blank and not text(value):
                 data[key] = None  # Optional directory reference left empty.
                 continue
@@ -136,7 +146,11 @@ class TariffDirectory(Directory):
             elif key in ('space_available', 'containers_available'):
                 data[key] = read_availability(value, label)
             elif isinstance(field, models.DecimalField):
-                data[key] = read_amount(value, label)
+                # Необязательная сумма (например, ставка авто) может быть пустой.
+                if not text(value) and field.null:
+                    data[key] = None
+                else:
+                    data[key] = read_amount(value, label)
             elif field.related_model is Currencies:
                 data[key] = self.find(self.currencies, value, 'currency', label)
             elif key == 'owner':

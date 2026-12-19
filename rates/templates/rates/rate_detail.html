@@ -2,6 +2,9 @@
 {% block title %}{{ title }} №{{ object.pk }}{% endblock %}
 {% block content %}
 <a class="btn btn-outline-secondary mb-3" href="{% url list_url %}{% querystring %}">← К списку</a>
+{% if copy_url and request.can_edit %}
+<a class="btn btn-outline-success mb-3" href="{% url 'rates:freightrate_create' %}?copy_from={{ object.pk }}"><i class="fas fa-copy"></i> Создать копию</a>
+{% endif %}
 <h1 class="h3 mb-3">{{ title }} №{{ object.pk }}</h1>
 <dl class="row mx-0 border rounded pt-3">
   {% for label, value in fields %}

@@ -8,7 +8,7 @@
 <div class="row">
 {% for field in form %}
 <div class="col-md-6 mb-3">
-  {% if field.name == 'drop_off_included' %}
+  {% if field.name == 'drop_off_included' or field.name == 'thc_3d_included' or field.name == 'pick_up_included' %}
   <div class="form-check mt-4">{{ field }} <label for="{{ field.id_for_label }}" class="form-check-label">{{ field.label }}</label></div>
   {% else %}<label for="{{ field.id_for_label }}" class="form-label">{{ field.label }}{% if field.field.required %} *{% endif %}</label>{{ field }}{% endif %}
   {% if field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}

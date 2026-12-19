@@ -19,15 +19,20 @@
     <div class="col-md-1"><button type="submit" class="btn btn-secondary w-100" aria-label="Фильтровать"><i class="fas fa-filter"></i></button></div>
     <div class="col-md-1"><a href="{% url 'rates:containerrelease_list' %}" class="btn btn-outline-secondary w-100" aria-label="Сбросить"><i class="fas fa-times"></i></a></div>
 </form>
+<form method="post" id="bulk-form">{% csrf_token %}
+{% include 'rates/includes/bulk_toolbar.html' %}
 <div class="table-responsive"><table class="table table-striped table-hover align-middle">
-<thead class="table-dark"><tr><th>ID</th><th>Владелец</th><th>Место выдачи</th><th>Контейнер</th><th>Ставка выдачи</th><th>Свободный период, сут</th><th>СНП в сутки</th><th>Место сдачи</th><th>Действия</th></tr></thead>
+<thead class="table-dark"><tr>{% if request.can_edit %}<th style="width:36px"><input type="checkbox" id="bulk-select-all" class="form-check-input" title="Отметить все"></th>{% endif %}<th>ID</th><th>Владелец</th><th>Место выдачи</th><th>Контейнер</th><th>Ставка выдачи</th><th>Свободный период, сут</th><th>СНП в сутки</th><th>Место сдачи</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
 <tbody>{% for rate in rates %}
-<tr><td>{{ rate.pk }}</td><td>{{ rate.owner }}</td>
+<tr>{% if request.can_edit %}<td><input type="checkbox" class="form-check-input bulk-select" name="selected" value="{{ rate.pk }}"></td>{% endif %}<td>{{ rate.pk }}</td><td>{{ rate.owner }}</td>
 <td>{% if rate.issue_port %}{{ rate.issue_port }}{% else %}{{ rate.issue_city }}{% endif %}</td>
 <td>{{ rate.container_size.size }}/{{ rate.container_type.type }}</td>
 <td>{{ rate.issue_rate }} {{ rate.currency }}</td><td>{{ rate.free_days }}</td><td>{{ rate.cnp_daily_cost }} {{ rate.currency }}</td>
 <td>{% if rate.return_port %}{{ rate.return_port }}{% else %}{{ rate.return_city }}{% endif %}</td>
-<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:containerrelease_detail' update_url='rates:containerrelease_update' delete_url='rates:containerrelease_delete' %}</td></tr>
-{% empty %}<tr><td colspan="9" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+<td class="text-nowrap">{{ rate.valid_from|date:'d.m.Y' }}</td><td class="text-nowrap">{{ rate.valid_to|date:'d.m.Y' }}</td>
+<td>{% include 'rates/includes/rate_actions.html' with detail_url='rates:containerrelease_detail' update_url='rates:containerrelease_update' delete_url='rates:containerrelease_delete' copy_url='rates:containerrelease_create' %}</td></tr>
+{% empty %}<tr><td colspan="{% if request.can_edit %}12{% else %}11{% endif %}" class="text-center">Нет записей</td></tr>{% endfor %}</tbody></table></div>
+</form>
 {% include 'rates/tariff_pagination.html' %}
+{% include 'rates/includes/bulk_scripts.html' %}
 {% endblock %}

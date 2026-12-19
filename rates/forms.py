@@ -18,7 +18,8 @@ class FreightRatesForm(forms.ModelForm):
             'valid_from', 'valid_to', 'shipping_line', 'agent', 'container_size', 'container_type', 'container_ownership',
             'freight_rate', 'currency', 'pol', 'pod', 'freight_terms_in_pol',
             'freight_terms_in_pod', 'terminal', 'city', 'drop_off_included',
-            'special_rate_note', 'comments'
+            'pick_up', 'pick_up_included',
+            'special_rate_note', 'comments', 'from_forwarder', 'thc_3d_included'
         ]
         widgets = {
             'valid_from': forms.DateInput(attrs={'type': 'date'}),
@@ -36,6 +37,8 @@ class FreightRatesForm(forms.ModelForm):
         restrict_container_choices(self)
         self.fields['agent'].help_text = 'Необязательно. Если не указан, учитываются все подходящие агенты.'
         self.fields['terminal'].help_text = 'Необязательно. Выберите терминал POL или POD; если не указан, используются локальные сборы POL. Для подбора Ж/Д укажите терминал POD.'
+        self.fields['from_forwarder'].help_text = 'Необязательно. Например: «от экспедитора» или имя компании — чтобы различать прямые и экспедиторские ставки на одном маршруте.'
+        self.fields['pick_up'].help_text = 'Необязательно. Тариф pick-up (раздел «Pick-up»), относящийся к этой ставке — калькулятор применит его в экспорте.'
 
     def clean(self):
         cleaned_data = super().clean()
@@ -51,6 +54,8 @@ class FreightRatesForm(forms.ModelForm):
             self.add_error('terminal', 'Терминал не относится ни к порту POL, ни к порту POD.')
         if cleaned_data.get('drop_off_included') and not cleaned_data.get('city'):
             raise ValidationError('Если drop-off включён, нужно указать город.')
+        if cleaned_data.get('pick_up') and cleaned_data.get('shipping_line') and cleaned_data['pick_up'].line_id != cleaned_data['shipping_line'].pk:
+            self.add_error('pick_up', 'Тариф pick-up не относится к выбранной линии.')
         return cleaned_data
 
 class TariffForm(forms.ModelForm):
@@ -75,7 +80,7 @@ class TariffForm(forms.ModelForm):
         return data
 
 
-from .models import LocalCosts, LocalCostLineCharge, DropOff, RailTariffImport, RailTariffExport, ExchangeRate
+from .models import LocalCosts, LocalCostLineCharge, DropOff, PickUp, RailTariffImport, RailTariffExport, ExchangeRate
 
 
 class LocalCostsForm(TariffForm):
@@ -115,6 +120,12 @@ class RailTariffExportForm(RailTariffForm):
 class DropOffForm(TariffForm):
     class Meta:
         model = DropOff
+        fields = '__all__'
+
+
+class PickUpForm(TariffForm):
+    class Meta:
+        model = PickUp
         fields = '__all__'
 
 
@@ -194,6 +205,19 @@ class ContainerOwnerForm(forms.ModelForm):
 
 
 class ContainerReleaseForm(TariffForm):
+    # Даты действия необязательны при сохранении: без них берутся текущие/значения по умолчанию
+    # (существующие записи и массовые операции не требуют повторного ввода дат).
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['valid_from'].required = False
+        self.fields['valid_to'].required = False
+
+    def clean_valid_from(self):
+        return self.cleaned_data.get('valid_from') or self.instance.valid_from
+
+    def clean_valid_to(self):
+        return self.cleaned_data.get('valid_to') or self.instance.valid_to
+
     class Meta:
         model = ContainerRelease
         fields = '__all__'
@@ -205,6 +229,17 @@ class ContainerReleaseForm(TariffForm):
 
 
 class AutoDeliveryForm(TariffForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['valid_from'].required = False
+        self.fields['valid_to'].required = False
+
+    def clean_valid_from(self):
+        return self.cleaned_data.get('valid_from') or self.instance.valid_from
+
+    def clean_valid_to(self):
+        return self.cleaned_data.get('valid_to') or self.instance.valid_to
+
     class Meta:
         model = AutoDelivery
         fields = '__all__'

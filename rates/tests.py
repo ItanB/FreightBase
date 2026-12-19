@@ -41,7 +41,7 @@ class AccessTests(TestCase):
         urls = [reverse('rates:freight_excel_import'), reverse('rates:freight_excel_template'),
                 reverse('admin:rates_freightrates_add')]
         for kind in ('freightrate', 'railimport', 'railexport', 'localcosts', 'linecharge', 'exchange_rate',
-                     'dropoff', 'schedule', 'containerrelease', 'autodelivery', 'containerowner',
+                     'dropoff', 'pickup', 'schedule', 'containerrelease', 'autodelivery', 'containerowner',
                      'ports', 'terminals', 'cities', 'lines', 'agents', 'railoperators', 'railstations'):
             urls.append(reverse(f'rates:{kind}_create'))
             for action in ('update', 'delete'):
@@ -236,6 +236,7 @@ class TariffPagesTests(LogistTestCase):
         expected = {
             'freightrate': ['ports_list', 'terminals_list'],
             'dropoff': ['cities_list'],
+            'pickup': ['cities_list'],
             'localcosts': ['lines_list', 'agents_list'],
             'railimport': ['railoperators_list', 'railstations_list'],
             'railexport': ['railoperators_list', 'railstations_list'],

@@ -11,6 +11,13 @@ class ShippingLines(models.Model):
     Справочник морских линий.
     """
     lines = models.CharField(max_length=255, unique=True, verbose_name="Название линии")
+    contract_number = models.CharField(
+        max_length=255, blank=True, verbose_name="Номер договора с линией")
+    dd_free_days = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Demurrage/detention свободный период, сут")
+    dd_daily_cost = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость в день сверх свободного периода")
 
     def __str__(self):
         return self.lines
@@ -69,6 +76,16 @@ class Terminals(models.Model):
         to_field='id'  # связь по первичному ключу, но можно явно указать поле 'sea_ports'? Лучше по id
     )
     terminal = models.CharField(max_length=255, verbose_name="Терминал")
+    storage_free_days_import = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут")
+    storage_daily_cost_import = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость свыше свободного периода в сут импорт")
+    storage_free_days_export = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут")
+    storage_daily_cost_export = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость свыше свободного периода в сут экспорт")
 
     def __str__(self):
         return f"{self.terminal} ({self.port.sea_ports})"
@@ -619,12 +636,21 @@ class FreightRates(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        verbose_name="Город доставки (drop-off)",
+        verbose_name="Город drop off",
         related_name='freight_rates'
     )
     drop_off_included = models.BooleanField(
         default=False,
-        verbose_name="Ставка уже включает стоимость доставки (drop-off)"
+        verbose_name="Ставка уже включает стоимость drop-off"
+    )
+    pick_up = models.ForeignKey(
+        'PickUp', on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="Pick-up", related_name='freight_rates',
+        help_text="Тариф pick-up (раздел «Pick-up»), относящийся к этой ставке.",
+    )
+    pick_up_included = models.BooleanField(
+        default=False,
+        verbose_name="Ставка уже включает стоимость pick up"
     )
 
     # -------- Дополнительные текстовые поля --------
@@ -638,6 +664,15 @@ class FreightRates(models.Model):
         null=True,
         verbose_name="Комментарии"
     )
+    from_forwarder = models.CharField(
+        max_length=255, blank=True, default='',
+        verbose_name="От агента/экспедитора",
+        help_text="Необязательно. Напишите, от кого получена ставка (например, «от экспедитора»), чтобы различать прямые и экспедиторские ставки на одном маршруте.",
+    )
+    thc_3d_included = models.BooleanField(
+        default=False,
+        verbose_name="Включить THC 3-й категории в общую ставку",
+    )
 
     # -------- Meta --------
     class Meta:
@@ -645,7 +680,8 @@ class FreightRates(models.Model):
         verbose_name_plural = "Ставки фрахта"
         unique_together = [
             ['valid_from', 'valid_to', 'shipping_line', 'container_size', 'container_type',
-             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal', 'container_ownership']
+             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod', 'city', 'agent', 'terminal',
+             'container_ownership', 'from_forwarder', 'pick_up']
         ]
         indexes = [
             models.Index(fields=['shipping_line', 'pol', 'valid_from', 'valid_to']),
@@ -708,7 +744,7 @@ class FreightRates(models.Model):
 
     @property
     def thc_3d_cat(self):
-        # THC третьей категории остаётся справочным полем и не включается в итог.
+        # Справочное значение; в итог оно попадает только по флагу «включить в общую ставку».
         local = self._get_local_costs()
         return local.thc_3d_cat if local else Decimal('0.00')
 
@@ -776,6 +812,16 @@ class RailStations(models.Model):
         related_name='rail_stations'
     )
     station = models.CharField(max_length=255, verbose_name="Название станции")
+    storage_free_days_import = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут")
+    storage_daily_cost_import = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость свыше свободного периода в сут импорт")
+    storage_free_days_export = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут")
+    storage_daily_cost_export = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость свыше свободного периода в сут экспорт")
 
     def __str__(self):
         return f"{self.station} ({self.city.name})"
@@ -842,6 +888,65 @@ class DropOff(models.Model):
             models.Index(fields=['city', 'valid_from']),
         ]
         ordering = ['line__lines', 'city__name', 'valid_from']
+
+
+class PickUp(models.Model):
+    """
+    Стоимость забора (pick-up) для комбинации линия, город, размер/тип контейнера.
+    """
+    line = models.ForeignKey(
+        'ShippingLines',
+        on_delete=models.CASCADE,
+        verbose_name="Линия",
+        related_name='pick_up_rates'
+    )
+    city = models.ForeignKey(
+        Cities,
+        on_delete=models.CASCADE,
+        verbose_name="Город",
+        related_name='pick_up_rates'
+    )
+    container_size = models.ForeignKey(
+        'ContainerSizesTypes',
+        on_delete=models.PROTECT,
+        verbose_name="Размер контейнера",
+        related_name='pick_up_as_size',
+        limit_choices_to={'size__isnull': False}
+    )
+    container_ownership = models.CharField(max_length=50, blank=True, default='', verbose_name='Принадлежность контейнера')
+    container_type = models.ForeignKey(
+        'ContainerSizesTypes',
+        on_delete=models.PROTECT,
+        verbose_name="Тип контейнера",
+        related_name='pick_up_as_type',
+        limit_choices_to={'type__isnull': False}
+    )
+    pick_up_cost = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Стоимость pick-up")
+    currency = models.ForeignKey(
+        'Currencies',
+        on_delete=models.PROTECT, null=True,
+        verbose_name="Валюта Pick-up", related_name='pick_up_rates'
+    )
+    valid_from = models.DateField(verbose_name="Дата начала действия")
+    valid_to = models.DateField(verbose_name="Дата окончания действия")
+
+    def __str__(self):
+        return (f"{self.line.lines} | {self.city.name} | "
+                f"{self.container_size.size}/{self.container_type.type} | "
+                f"{self.valid_from} - {self.valid_to}")
+
+    class Meta:
+        verbose_name = "Стоимость забора (pick-up)"
+        verbose_name_plural = "Стоимости забора (pick-up)"
+        unique_together = [
+            ['line', 'city', 'container_size', 'container_type', 'valid_from', 'valid_to', 'container_ownership']
+        ]
+        indexes = [
+            models.Index(fields=['line', 'city', 'valid_from', 'valid_to']),
+            models.Index(fields=['city', 'valid_from']),
+        ]
+        ordering = ['line__lines', 'city__name', 'valid_from']
+
 
 class Operator(models.Model):
     """
@@ -1180,6 +1285,12 @@ class ContainerRelease(models.Model):
     )
     free_days = models.PositiveIntegerField(verbose_name='Свободный период пользования, сутки')
     cnp_daily_cost = models.DecimalField(max_digits=12, decimal_places=2, verbose_name='Стоимость СНП в сутки')
+    valid_from = models.DateField(
+        verbose_name='Дата начала действия', default=date(2026, 1, 1),
+    )
+    valid_to = models.DateField(
+        verbose_name='Дата окончания действия', default=date(2099, 12, 31),
+    )
     return_port = models.ForeignKey(
         Ports, on_delete=models.PROTECT, null=True, blank=True,
         verbose_name='Место сдачи (порт)', related_name='container_returns',
@@ -1237,6 +1348,20 @@ class AutoDelivery(models.Model):
     )
     weight = models.DecimalField(max_digits=10, decimal_places=2, verbose_name='Вес, кг')
     unloading_place = models.TextField(verbose_name='Место выгрузки')
+    delivery_cost = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+        verbose_name='Ставка', help_text='Стоимость авто доставки до места выгрузки.',
+    )
+    currency = models.ForeignKey(
+        'Currencies', on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name='Валюта', related_name='auto_delivery_rates',
+    )
+    valid_from = models.DateField(
+        verbose_name='Дата начала действия', default=date(2026, 1, 1),
+    )
+    valid_to = models.DateField(
+        verbose_name='Дата окончания действия', default=date(2099, 12, 31),
+    )
     comments = models.TextField('Комментарии', blank=True)
 
     def clean(self):

@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import ContainerOwner, ContainerRelease, AutoDelivery, VesselSchedule, ShippingLines, Agents, Ports, Terminals, ContainerSizesTypes, Currencies, FreightTerms, LocalCosts, LocalCostLineCharge, FreightRates, FreightTerm, Cities, RailStations, DropOff, Operator, RailTariffImport, RailTariffExport
+from .models import ContainerOwner, ContainerRelease, AutoDelivery, VesselSchedule, ShippingLines, Agents, Ports, Terminals, ContainerSizesTypes, Currencies, FreightTerms, LocalCosts, LocalCostLineCharge, FreightRates, FreightTerm, Cities, RailStations, DropOff, Operator, RailTariffImport, RailTariffExport, PickUp
 
 admin.site.register(ShippingLines)
 admin.site.register(Agents)
@@ -16,6 +16,7 @@ admin.site.register(FreightTerm)
 admin.site.register(Cities)
 admin.site.register(RailStations)
 admin.site.register(DropOff)
+admin.site.register(PickUp)
 admin.site.register(Operator)
 admin.site.register(RailTariffImport)
 admin.site.register(RailTariffExport)

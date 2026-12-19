@@ -11,7 +11,7 @@ ZERO = Decimal('0')
 CENT = Decimal('0.01')
 
 
-def calculate_freight(freight, calculation_date=None):
+def calculate_freight(freight, calculation_date=None, include_thc_3d=None):
     """Возвращает компоненты и предупреждения; итог с предупреждениями частичный.
 
     Курсы: прямой или обратный курс пары на дату начала ставки, либо последний
@@ -67,7 +67,7 @@ def calculate_freight(freight, calculation_date=None):
         container_type__type__iexact=freight.container_type.type,
         container_ownership__iexact=freight.container_ownership,
         valid_from__lte=date, valid_to__gte=date,
-    ).select_related('currency_thc', 'agent', 'terminal').prefetch_related('line_charges__currency').order_by('pk')
+    ).select_related('currency_thc', 'currency_thc_3d_cat', 'agent', 'terminal').prefetch_related('line_charges__currency').order_by('pk')
     if terminal_port_id not in (freight.pol_id, freight.pod_id):
         qs = qs.none()
     if freight.agent_id:
@@ -118,7 +118,27 @@ def calculate_freight(freight, calculation_date=None):
             amount, name, origin = max(charges_by_name[key], key=lambda item: item[0])
             add(name, amount, origin, kind='line_charge')
 
-    if freight.city_id and not freight.drop_off_included:
+    # THC 3-й категории: в итог попадает по флагу ставки «включить в общую
+    # ставку» либо по явному запросу калькулятора (include_thc_3d=True).
+    thc_3d_wanted = freight.thc_3d_included if include_thc_3d is None else include_thc_3d
+    if thc_3d_wanted:
+        thc_3d_candidates = []
+        for local in locals_:
+            if not local.thc_3d_cat:
+                continue
+            origin = f'локальные сборы #{local.pk}, {local.agent.agents}, {local.terminal.terminal}'
+            amount = convert(local.thc_3d_cat, local.currency_thc_3d_cat,
+                             f'THC 3-й категории (локальные сборы #{local.pk})')
+            if amount is not None:
+                thc_3d_candidates.append((amount, origin))
+        if thc_3d_candidates:
+            amount, origin = max(thc_3d_candidates, key=lambda item: item[0])
+            if amount:
+                add('THC 3-й категории', amount, origin, kind='thc_3d')
+
+    # Для SOC drop-off не бывает: место сдачи контейнера — это их «drop-off».
+    if (freight.city_id and not freight.drop_off_included
+            and (freight.container_ownership or '').strip().upper() != 'SOC'):
         dropoffs = list(DropOff.objects.filter(
             line_id=freight.shipping_line_id, city_id=freight.city_id,
             container_size__size__iexact=freight.container_size.size,

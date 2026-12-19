@@ -1,0 +1,44 @@
+{% if request.can_edit %}
+<script>
+function fbBulkField() {
+    var f = document.getElementById('bulk-field').value;
+    document.querySelectorAll('#bulk-edit .bulk-val').forEach(function (el) {
+        el.classList.toggle('d-none', el.dataset.field !== f);
+    });
+}
+function fbBulkRefresh() {
+    var checked = document.querySelectorAll('.bulk-select:checked').length;
+    var total = document.querySelectorAll('.bulk-select').length;
+    var el = document.getElementById('bulk-count');
+    if (el) el.textContent = 'Отмечено: ' + checked;
+    var all = document.getElementById('bulk-select-all');
+    if (all) all.checked = total > 0 && checked === total;
+}
+function fbBulkDelete() {
+    var n = document.querySelectorAll('.bulk-select:checked').length;
+    if (!n) { alert('Отметьте хотя бы одну запись.'); return; }
+    if (!confirm('Удалить отмеченные записи (' + n + ')?')) return;
+    var form = document.getElementById('bulk-form');
+    var inp = document.createElement('input');
+    inp.type = 'hidden'; inp.name = 'action'; inp.value = 'delete';
+    form.appendChild(inp);
+    form.submit();
+}
+document.addEventListener('change', function (e) {
+    if (!e.target) return;
+    if (e.target.id === 'bulk-select-all') {
+        document.querySelectorAll('.bulk-select').forEach(function (c) { c.checked = e.target.checked; });
+    }
+    if (e.target.classList.contains('bulk-select') || e.target.id === 'bulk-select-all') fbBulkRefresh();
+    if (e.target.id === 'bulk-field') fbBulkField();
+});
+document.addEventListener('DOMContentLoaded', function () {
+    var form = document.getElementById('bulk-form');
+    if (form) form.addEventListener('submit', function (e) {
+        var n = document.querySelectorAll('.bulk-select:checked').length;
+        if (!n) { e.preventDefault(); alert('Отметьте хотя бы одну запись.'); }
+    });
+    fbBulkRefresh();
+});
+</script>
+{% endif %}

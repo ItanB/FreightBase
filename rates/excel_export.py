@@ -28,6 +28,9 @@ def export_value(obj, key):
         return None
     if key == 'agent':
         return value.agents
+    if key == 'pick_up':
+        # Импорт ищет тариф по городу, линии, контейнеру и дате ставки.
+        return value.city.name
     if key in ('station', 'loading_station'):
         return value.station
     if isinstance(value, bool):
