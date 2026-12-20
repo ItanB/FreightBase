@@ -22,7 +22,7 @@
   <div class="col-md-2"><label for="date_to" class="form-label">ETD по</label><input id="date_to" class="form-control" type="date" name="date_to" value="{{ filter_params.date_to }}"></div>
   <div class="col-md-2"><button class="btn btn-secondary">Найти</button> <a class="btn btn-outline-secondary" href="{% url 'rates:schedule_list' %}">Сбросить</a></div>
 </form>
-<form method="post" id="bulk-form">{% csrf_token %}
+<form method="post" id="bulk-form" action="{% url 'rates:tariff_bulk' bulk_kind %}">{% csrf_token %}
 {% include 'rates/includes/bulk_toolbar.html' %}
 <div class="table-responsive">
   <table class="table table-striped table-hover align-middle">

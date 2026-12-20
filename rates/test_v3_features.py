@@ -1078,3 +1078,36 @@ class DirectoryDetailTests(V3Base):
         self.assertContains(detail, 'Город')
         listing = self.client.get(reverse('rates:railstations_list'))
         self.assertContains(listing, reverse('rates:railstations_detail', args=[station.pk]))
+
+
+class BulkUiContractTests(V3Base):
+    """UI-контракт bulk-панели: опции поля и action формы (регресс v37).
+
+    Раньше фрахт-список имел два get_context_data (второй перекрывал bulk),
+    а bulk-формы были без action и постили на GET-список → 405."""
+
+    KIND_LISTS = ['freight', 'localcosts', 'dropoff', 'pickup', 'schedule',
+                  'railimport', 'railexport', 'containerrelease', 'autodelivery']
+
+    def test_freight_list_renders_bulk_field_options(self):
+        response = self.client.get(reverse('rates:freightrate_list'))
+        self.assertEqual(response.context['bulk_kind'], 'freight')
+        defs = response.context['bulk_field_defs']
+        self.assertTrue(defs, 'bulk_field_defs пуст во фрахт-списке')
+        self.assertContains(response, '<option value="from_forwarder">')
+        self.assertContains(response, '<option value="valid_from">')
+
+    def test_bulk_form_action_points_to_bulk_endpoint(self):
+        list_names = {k: ('freightrate' if k == 'freight' else k) for k in self.KIND_LISTS}
+        for kind, list_name in list_names.items():
+            with self.subTest(kind=kind):
+                response = self.client.get(reverse(f'rates:{list_name}_list'))
+                expected = 'action="%s"' % reverse('rates:tariff_bulk', args=[kind])
+                self.assertContains(response, expected)
+
+    def test_generic_bulk_endpoint_receives_form_post(self):
+        # POST ровно в то, куда ведёт action формы (браузерный поток).
+        response = self.client.post(
+            reverse('rates:tariff_bulk', args=['freight']),
+            {'action': 'delete'}, follow=True)
+        self.assertContains(response, 'Отметьте хотя бы одну запись.')

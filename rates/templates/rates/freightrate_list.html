@@ -66,7 +66,7 @@
     </div>
 </form>
 
-<form method="post" id="bulk-form">{% csrf_token %}
+<form method="post" id="bulk-form" action="{% url 'rates:tariff_bulk' bulk_kind %}">{% csrf_token %}
 {% include 'rates/includes/bulk_toolbar.html' %}
 
 <!-- Таблица -->

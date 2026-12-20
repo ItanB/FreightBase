@@ -16,11 +16,6 @@ class FreightRatesListView(ListView):
     context_object_name = 'rates'
     paginate_by = 25
 
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context.update(build_bulk_context('freight'))
-        return context
-
     def get_queryset(self):
         queryset = super().get_queryset().select_related(
             'shipping_line', 'container_size', 'container_type', 'currency',
@@ -61,6 +56,8 @@ class FreightRatesListView(ListView):
         context['ports'] = Ports.objects.all()
         # Сохраняем текущие параметры фильтра для отображения в форме
         context['filter_params'] = self.request.GET.dict()
+        # Bulk-панель: поля для массового изменения (v35/v37 — живой def класса).
+        context.update(build_bulk_context('freight'))
         return context
 
 class FreightCalculationFormMixin:

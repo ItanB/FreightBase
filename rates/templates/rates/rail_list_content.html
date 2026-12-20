@@ -16,7 +16,7 @@
     <div class="col-md-1"><button type="submit" class="btn btn-secondary w-100" aria-label="Фильтровать"><i class="fas fa-filter"></i></button></div>
     <div class="col-md-1"><a href="{% url list_url %}" class="btn btn-outline-secondary w-100" aria-label="Сбросить"><i class="fas fa-times"></i></a></div>
 </form>
-<form method="post" id="bulk-form">{% csrf_token %}
+<form method="post" id="bulk-form" action="{% url 'rates:tariff_bulk' bulk_kind %}">{% csrf_token %}
 {% include 'rates/includes/bulk_toolbar.html' %}
 <div class="table-responsive"><table class="table table-striped table-hover">
 <thead class="table-dark"><tr>{% if request.can_edit %}<th style="width:36px"><input type="checkbox" id="bulk-select-all" class="form-check-input" title="Отметить все"></th>{% endif %}<th>ID</th><th>Оператор</th>{% if direction == 'import' %}<th>Порт отправления</th><th>Терминал отправления</th><th>Город назначения</th><th>Станция назначения</th>{% else %}<th>Город отправления</th><th>Станция отправления</th><th>Порт назначения</th>{% endif %}<th>Контейнер</th><th>Вес</th><th>Ставка</th><th>Охрана</th><th>Действует с</th><th>Действует до</th><th>Действия</th></tr></thead>
