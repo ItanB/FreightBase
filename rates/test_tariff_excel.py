@@ -94,7 +94,7 @@ class TariffExcelTests(TestCase):
         self.upload('linecharge', [[LocalCosts.objects.get().pk, 'Оформление', '125,50', 'USD']])
         response = self.client.get(reverse('rates:all_excel_export'))
         with ZipFile(BytesIO(b''.join(response.streaming_content))) as archive:
-            self.assertEqual(len(archive.namelist()), 9)
+            self.assertEqual(len(archive.namelist()), 10)
             for kind in ('freight', *self.examples, 'linecharge'):
                 with self.subTest(kind=kind):
                     name = 'freightrate' if kind == 'freight' else kind

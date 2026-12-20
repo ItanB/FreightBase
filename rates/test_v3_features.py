@@ -1184,3 +1184,69 @@ class NegativeAmountTests(V3Base):
         local.refresh_from_db()
         self.assertEqual(local.thc, Decimal('100.00'))
         self.assertContains(response, 'неотрицательное')
+
+
+class PickupExcelAndSchedulePageTests(V3Base):
+    """Excel для pick-up и пагинация расписания (v39)."""
+
+    def _pickup_row(self, cost):
+        return {'valid_from': '01.01.2026', 'valid_to': '31.12.2026',
+                'line': self.line.lines, 'city': self.city.name,
+                'container_size': self.container.size, 'container_type': self.container.type,
+                'container_ownership': '', 'pick_up_cost': cost,
+                'currency': self.usd.currency}
+
+    def test_pickup_list_has_excel_buttons(self):
+        response = self.client.get(reverse('rates:pickup_list'))
+        self.assertContains(response, reverse('rates:pickup_excel_import'))
+        self.assertContains(response, reverse('rates:pickup_excel_export'))
+
+    def test_pickup_import_accepts_negative_cost(self):
+        from .tariff_excel import SPECS, import_tariffs
+        result = import_tariffs([(2, self._pickup_row('-30'), None)], SPECS['pickup'])
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(result['created'], 1)
+        self.assertEqual(PickUp.objects.get().pick_up_cost, Decimal('-30'))
+
+    def test_pickup_export_round_trip(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .tariff_excel import SPECS, import_tariffs
+        result = import_tariffs([(2, self._pickup_row('100'), None)], SPECS['pickup'])
+        self.assertEqual(result['created'], 1)
+        data = self.client.get(reverse('rates:pickup_excel_export')).content
+        upload = SimpleUploadedFile('pickup.xlsx', data)
+        response = self.client.post(reverse('rates:pickup_excel_import'), {'excel_file': upload})
+        self.assertEqual(response.context['result'],
+                         {'created': 0, 'duplicates': [2], 'errors': []})
+        self.assertEqual(PickUp.objects.count(), 1)
+
+    def test_all_export_contains_pickup(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        response = self.client.get(reverse('rates:all_excel_export'))
+        with ZipFile(BytesIO(b''.join(response.streaming_content))) as archive:
+            self.assertIn('pickup.xlsx', archive.namelist())
+
+    def test_commerce_cannot_use_pickup_excel(self):
+        user = User.objects.create_user('commerce_pickup')
+        user.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(user)
+        for name in ('pickup_excel_import', 'pickup_excel_export', 'pickup_excel_template'):
+            with self.subTest(name=name):
+                self.assertEqual(self.client.get(reverse(f'rates:{name}')).status_code, 403)
+        self.assertEqual(self.client.post(reverse('rates:pickup_excel_import')).status_code, 403)
+
+    def test_schedule_list_paginates_over_25_rows(self):
+        from datetime import timedelta
+        base = date(2026, 3, 1)
+        for i in range(26):
+            VesselSchedule.objects.create(
+                line=self.line, vessel=f'Ship {i}', pol=self.port, pod=self.pod,
+                cut_off=base + timedelta(days=i), etd=base + timedelta(days=i),
+                eta=base + timedelta(days=i + 1),
+                space_available=1, containers_available=0)
+        response = self.client.get(reverse('rates:schedule_list'))
+        self.assertEqual(len(response.context['rates']), 25)
+        self.assertContains(response, 'page=2')
+        second = self.client.get(reverse('rates:schedule_list'), {'page': 2})
+        self.assertEqual(len(second.context['rates']), 1)

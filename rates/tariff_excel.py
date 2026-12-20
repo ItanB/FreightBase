@@ -6,7 +6,7 @@ from django.db import models, transaction
 
 from .excel_import import Directory, normal, read_amount, read_bool, read_date, text
 from .models import (AutoDelivery, ContainerOwner, ContainerRelease, Currencies, DropOff,
-                     LocalCostLineCharge, LocalCosts, Operator, RailStations,
+                     LocalCostLineCharge, LocalCosts, Operator, PickUp, RailStations,
                      RailTariffExport, RailTariffImport, VesselSchedule)
 
 
@@ -45,6 +45,10 @@ SPECS = {
     'dropoff': ImportSpec(
         DropOff, 'Drop-off', PERIOD + ('line', 'city') + CONTAINER + ('drop_off_cost', 'currency'),
         'Укажите линию и город доставки. Стоимость и валюту внесите отдельно.',
+    ),
+    'pickup': ImportSpec(
+        PickUp, 'Pick-up', PERIOD + ('line', 'city') + CONTAINER + ('pick_up_cost', 'currency'),
+        'Укажите линию и город забора. Стоимость и валюту внесите отдельно.',
     ),
     'railimport': ImportSpec(
         RailTariffImport, 'Ж/Д тарифы — импорт', PERIOD + ('operator', 'port', 'terminal', 'city', 'station') +
