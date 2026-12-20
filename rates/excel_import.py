@@ -116,14 +116,18 @@ def read_bool(value, title='Drop off включён'):
     raise ValueError(f'{title}: укажите «да» или «нет».')
 
 
-def read_amount(value, title='Ставка фрахта'):
+def read_amount(value, title='Ставка фрахта', allow_negative=False):
+    """Сумма из ячейки: только число; валюта всегда указывается отдельным столбцом шаблона."""
     try:
         amount = Decimal(text(value).replace(' ', '').replace('\u00a0', '').replace(',', '.'))
-        if not amount.is_finite() or amount < 0:
-            raise InvalidOperation
-        return amount
     except (InvalidOperation, ValueError):
-        raise ValueError(f'{title}: укажите неотрицательное число без валюты.')
+        amount = None
+    if amount is None or not amount.is_finite():
+        raise ValueError(f'{title}: укажите число без валюты — сумма вводится числом, '
+                         f'валюта берётся из отдельного столбца.')
+    if amount < 0 and not allow_negative:
+        raise ValueError(f'{title}: укажите неотрицательное число.')
+    return amount
 
 
 class ImportFreightForm(FreightRatesForm):

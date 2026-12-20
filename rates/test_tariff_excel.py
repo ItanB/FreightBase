@@ -169,7 +169,7 @@ class TariffExcelTests(TestCase):
     def test_invalid_rows_abort_entire_workbook(self):
         invalid = {
             'localcosts': [(3, 'Неизвестный'), (5, 'Другой'), (9, 101)],
-            'dropoff': [(1, '2025-01-01'), (5, 'SOC'), (7, -1), (8, 'XYZ')],
+            'dropoff': [(1, '2025-01-01'), (5, 'SOC'), (7, 'abc'), (8, 'XYZ')],
             'railimport': [(4, None), (4, 'Другой'), (6, 'Чужая'), (10, '25')],
             'railexport': [(2, 'Нет оператора'), (4, 'Чужая'), (10, '=2+2')],
             'schedule': [(2, None), (3, 'иногда'), (5, '2026-04-01'), (8, '2026-01-01')],

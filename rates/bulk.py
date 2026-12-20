@@ -160,7 +160,8 @@ def _parse_value(spec, key, ftype, label, post):
     if ftype == 'amount':
         if value is None or not str(value).strip():
             raise ValueError(f'{label}: укажите число.')
-        return read_amount(value, label)
+        return read_amount(value, label,
+                           allow_negative=key in ('drop_off_cost', 'pick_up_cost'))
     if ftype == 'flag':
         if value not in ('0', '1'):
             raise ValueError('Выберите значение флага.')

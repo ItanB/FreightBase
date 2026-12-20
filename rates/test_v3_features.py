@@ -1111,3 +1111,76 @@ class BulkUiContractTests(V3Base):
             reverse('rates:tariff_bulk', args=['freight']),
             {'action': 'delete'}, follow=True)
         self.assertContains(response, 'Отметьте хотя бы одну запись.')
+
+
+class NegativeAmountTests(V3Base):
+    """Отрицательные суммы drop-off/pick-up: Excel-импорт и bulk (v38)."""
+
+    def _dropoff_row(self, cost):
+        return {'valid_from': '01.01.2026', 'valid_to': '31.12.2026',
+                'line': self.line.lines, 'city': self.city.name,
+                'container_size': self.container.size, 'container_type': self.container.type,
+                'container_ownership': 'COC', 'drop_off_cost': cost,
+                'currency': self.usd.currency}
+
+    def test_dropoff_import_accepts_negative_cost(self):
+        from .tariff_excel import SPECS, import_tariffs
+        result = import_tariffs([(2, self._dropoff_row('-50,25'), None)], SPECS['dropoff'])
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(result['created'], 1)
+        self.assertEqual(DropOff.objects.get().drop_off_cost, Decimal('-50.25'))
+
+    def test_dropoff_import_rejects_currency_text_in_amount(self):
+        from .tariff_excel import SPECS, import_tariffs
+        result = import_tariffs([(2, self._dropoff_row('150 USD'), None)], SPECS['dropoff'])
+        self.assertEqual(result['created'], 0)
+        self.assertIn('без валюты', result['errors'][0][1])
+        self.assertFalse(DropOff.objects.exists())
+
+    def test_read_amount_splits_error_messages(self):
+        from .excel_import import read_amount
+        self.assertEqual(read_amount('1 234,56'), Decimal('1234.56'))
+        self.assertEqual(read_amount('-5', allow_negative=True), Decimal('-5'))
+        with self.assertRaises(ValueError) as ctx:
+            read_amount('-100', 'Ставка фрахта')
+        self.assertIn('неотрицательное', str(ctx.exception))
+        self.assertNotIn('без валюты', str(ctx.exception))
+        with self.assertRaises(ValueError) as ctx:
+            read_amount('50 USD', 'Ставка фрахта')
+        self.assertIn('без валюты', str(ctx.exception))
+
+    def test_bulk_allows_negative_dropoff_and_pickup(self):
+        drop = DropOff.objects.create(
+            line=self.line, city=self.city, container_size=self.container,
+            container_type=self.container, drop_off_cost=100, currency=self.usd,
+            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31))
+        response = self.client.post(reverse('rates:tariff_bulk', args=['dropoff']), {
+            'action': 'update', 'field': 'drop_off_cost', 'value_amount': '-50,25',
+            'selected': [str(drop.pk)]})
+        self.assertEqual(response.status_code, 302)
+        drop.refresh_from_db()
+        self.assertEqual(drop.drop_off_cost, Decimal('-50.25'))
+        pick = PickUp.objects.create(
+            line=self.line, city=self.city, container_size=self.container,
+            container_type=self.container, pick_up_cost=80, currency=self.usd,
+            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31))
+        response = self.client.post(reverse('rates:tariff_bulk', args=['pickup']), {
+            'action': 'update', 'field': 'pick_up_cost', 'value_amount': '-30',
+            'selected': [str(pick.pk)]})
+        self.assertEqual(response.status_code, 302)
+        pick.refresh_from_db()
+        self.assertEqual(pick.pick_up_cost, Decimal('-30.00'))
+
+    def test_bulk_keeps_other_amounts_non_negative(self):
+        local = LocalCosts.objects.create(
+            port=self.port, terminal=self.terminal, line=self.line, agent=self.agent,
+            container_size=self.container, container_type=self.container,
+            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31),
+            conversion=Decimal('1.00'), thc=Decimal('100.00'), currency_thc=self.usd,
+            thc_3d_cat=Decimal('0.00'), currency_thc_3d_cat=self.usd)
+        response = self.client.post(reverse('rates:tariff_bulk', args=['localcosts']), {
+            'action': 'update', 'field': 'thc', 'value_amount': '-5',
+            'selected': [str(local.pk)]}, follow=True)
+        local.refresh_from_db()
+        self.assertEqual(local.thc, Decimal('100.00'))
+        self.assertContains(response, 'неотрицательное')

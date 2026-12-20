@@ -150,7 +150,9 @@ class TariffDirectory(Directory):
                 if not text(value) and field.null:
                     data[key] = None
                 else:
-                    data[key] = read_amount(value, label)
+                    # Drop-off/Pick-up могут быть отрицательными (возврат/зачёт).
+                    data[key] = read_amount(value, label,
+                                            allow_negative=key in ('drop_off_cost', 'pick_up_cost'))
             elif field.related_model is Currencies:
                 data[key] = self.find(self.currencies, value, 'currency', label)
             elif key == 'owner':
