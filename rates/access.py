@@ -17,6 +17,9 @@ class RatesAccessMiddleware(MiddlewareMixin):
             return
         if match.namespace != 'rates' or match.url_name in ('login', 'logout'):
             return
+        if match.url_name.startswith('api_'):
+            # Внешний API аутентифицируется токеном (rates/api.py), не сессией.
+            return
         if not request.user.is_authenticated:
             return redirect_to_login(request.get_full_path())
 

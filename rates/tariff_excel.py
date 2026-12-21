@@ -20,7 +20,8 @@ class ImportSpec:
     @property
     def columns(self):
         labels = {'pol': 'POL', 'pod': 'POD', 'local_cost': 'ID локальных сборов',
-                  'charge_amount': 'Сумма сбора'}
+                  'charge_amount': 'Сумма сбора', 'api_shared': 'В API',
+                  'commerce_hidden': 'Скрыт от commerce'}
         fields = (self.model._meta.get_field(key) for key in self.fields)
         return [(field.name, labels.get(field.name, field.verbose_name), not field.blank) for field in fields]
 
@@ -52,17 +53,18 @@ SPECS = {
     ),
     'railimport': ImportSpec(
         RailTariffImport, 'Ж/Д тарифы — импорт', PERIOD + ('operator', 'port', 'terminal', 'city', 'station') +
-        CONTAINER + RAIL_COSTS, 'Терминал отправления обязателен и должен относиться к порту. ' + RAIL_HINT,
+        CONTAINER + RAIL_COSTS + ('api_shared', 'commerce_hidden', 'comments'),
+        'Терминал отправления обязателен и должен относиться к порту. ' + RAIL_HINT,
     ),
     'railexport': ImportSpec(
         RailTariffExport, 'Ж/Д тарифы — экспорт', PERIOD + ('operator', 'city', 'station', 'port') +
-        CONTAINER + RAIL_COSTS, RAIL_HINT,
+        CONTAINER + RAIL_COSTS + ('api_shared', 'commerce_hidden', 'comments'), RAIL_HINT,
     ),
     'containerrelease': ImportSpec(
         ContainerRelease, 'Контейнеры — выдача',
         ('owner', 'issue_port', 'issue_city', 'container_size', 'container_type',
          'issue_rate', 'currency', 'free_days', 'cnp_daily_cost', 'return_port', 'return_city',
-         'valid_from', 'valid_to'),
+         'valid_from', 'valid_to') + ('api_shared', 'commerce_hidden'),
         'Владелец берётся из справочника владельцев контейнеров. Для места выдачи и места сдачи заполните '
         'порт или город — ровно одно из двух. Свободный период — целое число суток. '
         'Даты действия — в конце; если пусто, берутся значения по умолчанию.',
@@ -71,7 +73,7 @@ SPECS = {
         AutoDelivery, 'Авто доставка',
         ('loading_port', 'loading_city', 'loading_station', 'container_size', 'container_type',
          'weight', 'unloading_place', 'comments', 'delivery_cost', 'currency',
-         'valid_from', 'valid_to'),
+         'valid_from', 'valid_to') + ('api_shared', 'commerce_hidden'),
         'Место погрузки: порт, город или станция — ровно одно. Вес в кг больше нуля. '
         'Место выгрузки — произвольный адрес. Ставка и валюта — для расчёта в калькуляторе. '
         'Комментарии необязательны. Даты действия — в конце; если пусто, берутся значения по умолчанию.',
@@ -79,7 +81,7 @@ SPECS = {
     'schedule': ImportSpec(
         VesselSchedule, 'Расписание судозаходов',
         ('line', 'vessel', 'space_available', 'containers_available', 'pol', 'cut_off', 'etd', 'pod', 'eta',
-         'departure_terminal', 'arrival_terminal', 'comments'),
+         'departure_terminal', 'arrival_terminal', 'comments') + ('api_shared', 'commerce_hidden'),
         'Наличие мест и контейнеров: «Да», «Нет», «Меньше 100», «Меньше 50» или «Меньше 20». '
         'Даты: Cut-off ≤ ETD ≤ ETA. Терминалы должны относиться к POL и POD соответственно.',
     ),
@@ -197,6 +199,8 @@ class TariffDirectory(Directory):
                 data[key] = int(raw)
             elif key == 'weight_choice':
                 data[key] = read_weight(value)
+            elif isinstance(field, models.BooleanField):
+                data[key] = read_bool(value, label)
             else:
                 data[key] = text(value)
         if 'valid_from' in data and data['valid_from'] > data['valid_to']:
@@ -223,6 +227,8 @@ def split_values(obj):
     for field in obj._meta.fields:
         if field.primary_key:
             continue
+        if field.name in ('api_shared', 'commerce_hidden'):
+            continue  # Флаги видимости задаются только при создании записи.
         if field.name == 'container_size':
             lookup['container_size__size__iexact'] = obj.container_size.size
         elif field.name == 'container_type':

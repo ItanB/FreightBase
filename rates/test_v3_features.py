@@ -1011,17 +1011,24 @@ class DirectoryDetailTests(V3Base):
         self.assertContains(response, 'Стоимость в день сверх свободного периода')
         response = self.client.post(reverse('rates:lines_create'), {
             'lines': 'Линия-Д', 'contract_number': 'D-42/26',
-            'dd_free_days': '7', 'dd_daily_cost': '150.50',
+            'dd_free_days_20': '7', 'dd_free_days_40': '10',
+            'dd_daily_cost_20': '150.50', 'dd_daily_cost_40': '175.00',
+            'dd_currency': self.usd.pk, 'comments': 'условия по договору',
         })
         self.assertEqual(response.status_code, 302)
         line = ShippingLines.objects.get(lines='Линия-Д')
         self.assertEqual(line.contract_number, 'D-42/26')
-        self.assertEqual(line.dd_free_days, 7)
-        self.assertEqual(line.dd_daily_cost, Decimal('150.50'))
+        self.assertEqual(line.dd_free_days_20, 7)
+        self.assertEqual(line.dd_free_days_40, 10)
+        self.assertEqual(line.dd_daily_cost_20, Decimal('150.50'))
+        self.assertEqual(line.dd_daily_cost_40, Decimal('175.00'))
+        self.assertEqual(line.dd_currency, self.usd)
+        self.assertEqual(line.comments, 'условия по договору')
         # Карточка с информацией.
         detail = self.client.get(reverse('rates:lines_detail', args=[line.pk]))
         self.assertContains(detail, 'D-42/26')
         self.assertContains(detail, 'Номер договора с линией')
+        self.assertContains(detail, 'условия по договору')
         # Кликабельность: в справочнике и в списке ставок.
         listing = self.client.get(reverse('rates:lines_list'))
         self.assertContains(listing, reverse('rates:lines_detail', args=[line.pk]))
@@ -1038,16 +1045,23 @@ class DirectoryDetailTests(V3Base):
             self.assertContains(response, label)
         response = self.client.post(reverse('rates:terminals_create'), {
             'port': self.port.pk, 'terminal': 'Т-Новый',
-            'storage_free_days_import': '3', 'storage_daily_cost_import': '10.50',
-            'storage_free_days_export': '5', 'storage_daily_cost_export': '12.00',
+            'storage_free_days_import_20': '3', 'storage_free_days_import_40': '5',
+            'storage_daily_cost_import_20': '10.50', 'storage_daily_cost_import_40': '12.50',
+            'storage_free_days_export_20': '7', 'storage_free_days_export_40': '10',
+            'storage_daily_cost_export_20': '12.00', 'storage_daily_cost_export_40': '15.00',
+            'storage_currency': self.usd.pk, 'comments': 'сезонные ставки',
         })
         self.assertEqual(response.status_code, 302)
         terminal = Terminals.objects.get(terminal='Т-Новый')
-        self.assertEqual(terminal.storage_free_days_import, 3)
-        self.assertEqual(terminal.storage_daily_cost_export, Decimal('12.00'))
+        self.assertEqual(terminal.storage_free_days_import_20, 3)
+        self.assertEqual(terminal.storage_free_days_import_40, 5)
+        self.assertEqual(terminal.storage_daily_cost_export_40, Decimal('15.00'))
+        self.assertEqual(terminal.storage_currency, self.usd)
+        self.assertEqual(terminal.comments, 'сезонные ставки')
         detail = self.client.get(reverse('rates:terminals_detail', args=[terminal.pk]))
         self.assertContains(detail, 'Т-Новый')
         self.assertContains(detail, 'Хранение свободный период импорт, сут')
+        self.assertContains(detail, 'Валюта хранения')
         listing = self.client.get(reverse('rates:terminals_list'))
         self.assertContains(listing, reverse('rates:terminals_detail', args=[terminal.pk]))
         # Терминал кликабелен и в локальных сборах (нужна хотя бы одна запись).
@@ -1066,18 +1080,74 @@ class DirectoryDetailTests(V3Base):
         self.assertContains(response, 'Стоимость свыше свободного периода в сут экспорт')
         response = self.client.post(reverse('rates:railstations_create'), {
             'city': self.city.pk, 'station': 'Ст-Новая',
-            'storage_free_days_import': '2', 'storage_daily_cost_import': '8.50',
-            'storage_free_days_export': '4', 'storage_daily_cost_export': '9.00',
+            'storage_free_days_import_20': '2', 'storage_free_days_import_40': '4',
+            'storage_daily_cost_import_20': '8.50', 'storage_daily_cost_import_40': '9.50',
+            'storage_free_days_export_20': '4', 'storage_free_days_export_40': '6',
+            'storage_daily_cost_export_20': '9.00', 'storage_daily_cost_export_40': '11.00',
+            'storage_currency': self.usd.pk, 'comments': 'станционные условия',
+            'raskreditaciya': '250.00', 'raskreditaciya_currency': self.usd.pk,
         })
         self.assertEqual(response.status_code, 302)
         station = RailStations.objects.get(station='Ст-Новая')
-        self.assertEqual(station.storage_free_days_import, 2)
-        self.assertEqual(station.storage_daily_cost_import, Decimal('8.50'))
+        self.assertEqual(station.storage_free_days_import_20, 2)
+        self.assertEqual(station.storage_daily_cost_import_40, Decimal('9.50'))
+        self.assertEqual(station.storage_currency, self.usd)
+        self.assertEqual(station.raskreditaciya, Decimal('250.00'))
+        self.assertEqual(station.raskreditaciya_currency, self.usd)
+        self.assertEqual(station.comments, 'станционные условия')
         detail = self.client.get(reverse('rates:railstations_detail', args=[station.pk]))
         self.assertContains(detail, 'Ст-Новая')
         self.assertContains(detail, 'Город')
+        self.assertContains(detail, 'Раскредитация')
         listing = self.client.get(reverse('rates:railstations_list'))
         self.assertContains(listing, reverse('rates:railstations_detail', args=[station.pk]))
+
+
+class RailCommentsAndDirectoryUpgradeTests(V3Base):
+    """Комментарии ж/д тарифов и обновлённые поля справочников (v42)."""
+
+    def test_rail_comment_field_form_detail_and_excel(self):
+        import io
+        from .models import Operator, RailStations, RailTariffImport
+        operator, _ = Operator.objects.get_or_create(name='ЖД-коммент')
+        station, _ = RailStations.objects.get_or_create(city=self.city, station='Станция-км')
+        response = self.client.get(reverse('rates:railimport_create'))
+        self.assertContains(response, 'Комментарии')
+        response = self.client.post(reverse('rates:railimport_create'), {
+            'valid_from': '2026-01-01', 'valid_to': '2026-12-31',
+            'operator': operator.pk, 'port': self.port.pk, 'terminal': self.terminal.pk,
+            'city': self.city.pk, 'station': station.pk,
+            'container_size': self.container.pk, 'container_type': self.container.pk,
+            'weight_choice': 'up_to_24t', 'rate': '100.00', 'rate_currency': self.usd.pk,
+            'security_cost': '0', 'security_currency': self.usd.pk,
+            'comments': 'сезонное ограничение',
+        })
+        self.assertEqual(response.status_code, 302)
+        rate = RailTariffImport.objects.get(comments='сезонное ограничение')
+        detail = self.client.get(reverse('rates:railimport_detail', args=[rate.pk]))
+        self.assertContains(detail, 'сезонное ограничение')
+        # Выгрузка (xlsx) содержит колонку «Комментарии»; повторный импорт — дубликат.
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from openpyxl import load_workbook
+        export = self.client.get(reverse('rates:railimport_excel_export'))
+        self.assertEqual(export.status_code, 200)
+        headers = next(load_workbook(io.BytesIO(export.content)).active.values)
+        self.assertIn('Комментарии', headers)
+        upload = SimpleUploadedFile('export.xlsx', export.content)
+        response = self.client.post(reverse('rates:railimport_excel_import'), {'excel_file': upload})
+        self.assertContains(response, 'Пропущено точных повторов: 1')
+
+    def test_directory_new_fields_render(self):
+        response = self.client.get(reverse('rates:lines_create'))
+        self.assertContains(response, 'Валюта demurrage/detention')
+        self.assertContains(response, "Demurrage/detention свободный период, сут, 20")
+        response = self.client.get(reverse('rates:terminals_create'))
+        self.assertContains(response, 'Валюта хранения')
+        self.assertContains(response, 'Комментарии')
+        response = self.client.get(reverse('rates:railstations_create'))
+        self.assertContains(response, 'Раскредитация')
+        self.assertContains(response, 'Валюта раскредитации')
+        self.assertContains(response, "Хранение свободный период импорт, сут, 40")
 
 
 class BulkUiContractTests(V3Base):
@@ -1250,3 +1320,322 @@ class PickupExcelAndSchedulePageTests(V3Base):
         self.assertContains(response, 'page=2')
         second = self.client.get(reverse('rates:schedule_list'), {'page': 2})
         self.assertEqual(len(second.context['rates']), 1)
+
+class RatesApiTests(V3Base):
+    """Внешний read-only API ставок (v40): токен, видимость, CORS, тумблер."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest.mock import patch
+        env = patch.dict('os.environ', {
+            'FREIGHT_API_TOKEN': 'secret-token',
+            'FREIGHT_API_ORIGINS': 'https://partner.example',
+        })
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _get(self, path='/api/rates/', params=None, **extra):
+        return self.client.get(path, params or {}, HTTP_AUTHORIZATION='Bearer secret-token', **extra)
+
+    def _rate(self, **overrides):
+        data = dict(
+            shipping_line=self.line, container_size=self.container, container_type=self.container,
+            valid_from=date(2026, 3, 1), valid_to=date(2026, 6, 30), freight_rate=1000,
+            currency=self.usd, pol=self.port, pod=self.pod,
+            freight_terms_in_pol=self.terms['FI'], freight_terms_in_pod=self.terms['FO'])
+        data.update(overrides)
+        return FreightRates.objects.create(**data)
+
+    def test_api_disabled_without_token_env(self):
+        from unittest.mock import patch
+        with patch.dict('os.environ', {'FREIGHT_API_TOKEN': ''}):
+            response = self.client.get('/api/rates/', HTTP_AUTHORIZATION='Bearer secret-token')
+        self.assertEqual(response.status_code, 404)
+
+    def test_api_requires_valid_bearer_token(self):
+        self.assertEqual(self.client.get('/api/rates/').status_code, 401)
+        wrong = self.client.get('/api/rates/', HTTP_AUTHORIZATION='Bearer nope')
+        self.assertEqual(wrong.status_code, 401)
+        self.assertIn('Bearer', wrong['WWW-Authenticate'])
+        self.assertEqual(self._get().status_code, 200)
+
+    def test_api_returns_only_shared_rates(self):
+        hidden = self._rate(freight_rate=500, valid_from=date(2026, 4, 1))
+        FreightRates.objects.filter(pk=self.freight.pk).update(api_shared=True)
+        response = self._get()
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1, data)
+        rate = data['rates'][0]
+        self.assertEqual(rate['id'], self.freight.pk)
+        self.assertNotEqual(rate['id'], hidden.pk)
+        self.assertEqual(rate['freight_rate'], '1000.00')
+        self.assertEqual(rate['currency'], 'USD')
+        self.assertEqual(rate['valid_from'], '2026-03-01')
+        self.assertIn('POL', rate['pol'])
+        self.assertEqual(rate['city'], 'Город')
+
+    def test_api_rejects_write_methods(self):
+        response = self.client.post('/api/rates/', {}, HTTP_AUTHORIZATION='Bearer secret-token')
+        self.assertEqual(response.status_code, 405)
+
+    def test_api_date_filter(self):
+        FreightRates.objects.filter(pk=self.freight.pk).update(api_shared=True)
+        self.assertEqual(self._get(params={'on': '2026-03-01'}).json()['count'], 1)
+        self.assertEqual(self._get(params={'on': '2026-07-01'}).json()['count'], 0)
+        self.assertEqual(self._get(params={'on': '01.03.2026'}).status_code, 400)
+
+    def test_api_cors_preflight_and_origin(self):
+        pre = self.client.options('/api/rates/', HTTP_ORIGIN='https://partner.example')
+        self.assertEqual(pre.status_code, 204)
+        self.assertEqual(pre['Access-Control-Allow-Origin'], 'https://partner.example')
+        allowed = self._get(HTTP_ORIGIN='https://partner.example')
+        self.assertEqual(allowed['Access-Control-Allow-Origin'], 'https://partner.example')
+        foreign = self._get(HTTP_ORIGIN='https://evil.example')
+        self.assertNotIn('Access-Control-Allow-Origin', foreign)
+
+    def test_api_shared_toggle(self):
+        url = reverse('rates:record_toggle', args=['freight', self.freight.pk, 'api_shared'])
+        self.assertEqual(self.client.get(url).status_code, 405)
+        self.client.post(url)
+        self.assertTrue(FreightRates.objects.get(pk=self.freight.pk).api_shared)
+        self.client.post(url)
+        self.assertFalse(FreightRates.objects.get(pk=self.freight.pk).api_shared)
+
+    def test_commerce_cannot_toggle_api_shared(self):
+        user = User.objects.create_user('commerce_api')
+        user.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(user)
+        url = reverse('rates:record_toggle', args=['freight', self.freight.pk, 'api_shared'])
+        self.assertEqual(self.client.post(url).status_code, 403)
+
+    def test_list_shows_toggle_only_for_editors(self):
+        response = self.client.get(reverse('rates:freightrate_list'))
+        self.assertContains(response, 'fbApiToggle')
+        user = User.objects.create_user('commerce_ui_api')
+        user.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(user)
+        response = self.client.get(reverse('rates:freightrate_list'))
+        self.assertNotContains(response, 'fbApiToggle')
+
+    def test_form_optional_and_copy_does_not_share(self):
+        from django.test import RequestFactory
+        from .forms import FreightRatesForm
+        from .views import FreightRatesCreateView
+        self.assertFalse(FreightRatesForm().fields['api_shared'].required)
+        self.assertFalse(FreightRatesForm().fields['commerce_hidden'].required)
+        FreightRates.objects.filter(pk=self.freight.pk).update(api_shared=True, commerce_hidden=True)
+        view = FreightRatesCreateView()
+        view.request = RequestFactory().get('/', {'copy_from': self.freight.pk})
+        initial = view.get_initial()
+        self.assertNotIn('api_shared', initial)
+        self.assertNotIn('commerce_hidden', initial)
+
+class CommerceVisibilityAndExtraApiTests(V3Base):
+    """Скрытие от commerce и внешний API ж/д/расписания/контейнеров/авто (v41)."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest.mock import patch
+        env = patch.dict('os.environ', {
+            'FREIGHT_API_TOKEN': 'secret-token',
+            'FREIGHT_API_ORIGINS': 'https://partner.example',
+        })
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _api(self, url_name, params=None, **extra):
+        return self.client.get(reverse(url_name), params or {}, HTTP_AUTHORIZATION='Bearer secret-token', **extra)
+
+    def _commerce_login(self):
+        user = User.objects.create_user('commerce_v41')
+        user.groups.add(Group.objects.get(name='commerce'))
+        self.client.force_login(user)
+
+    def _mk_freight(self, **overrides):
+        data = dict(
+            shipping_line=self.line, container_size=self.container, container_type=self.container,
+            valid_from=date(2026, 3, 1), valid_to=date(2026, 6, 30), freight_rate=777,
+            currency=self.usd, pol=self.port, pod=self.pod,
+            freight_terms_in_pol=self.terms['FI'], freight_terms_in_pod=self.terms['FO'])
+        data.update(overrides)
+        return FreightRates.objects.create(**data)
+
+    def _mk_schedule(self, **overrides):
+        data = dict(line=self.line, vessel='Ship', pol=self.port, pod=self.pod,
+                    cut_off=date(2026, 3, 1), etd=date(2026, 3, 5), eta=date(2026, 3, 10),
+                    space_available=1, containers_available=0)
+        data.update(overrides)
+        return VesselSchedule.objects.create(**data)
+
+    def _mk_rail(self, export=False, **overrides):
+        operator = Operator.objects.get_or_create(name='Оператор v41')[0]
+        station = RailStations.objects.get_or_create(city=self.city, station='Станция v41')[0]
+        data = dict(operator=operator, city=self.city, station=station, port=self.port,
+                    container_size=self.container, container_type=self.container,
+                    weight_choice=RailTariffImport.WEIGHT_CHOICES[0][0],
+                    rate=100, rate_currency=self.usd,
+                    security_cost=0, security_currency=self.usd,
+                    valid_from=date(2026, 3, 1), valid_to=date(2026, 6, 30))
+        if not export:
+            data['terminal'] = self.terminal
+        data.update(overrides)
+        model = RailTariffExport if export else RailTariffImport
+        return model.objects.create(**data)
+
+    def _mk_container(self, **overrides):
+        owner = ContainerOwner.objects.get_or_create(name='Владелец v41')[0]
+        data = dict(owner=owner, issue_port=self.port, container_size=self.container,
+                    container_type=self.container, issue_rate=100, currency=self.usd,
+                    free_days=7, cnp_daily_cost=10, return_port=self.pod,
+                    valid_from=date(2026, 3, 1), valid_to=date(2026, 6, 30))
+        data.update(overrides)
+        return ContainerRelease.objects.create(**data)
+
+    def _mk_auto(self, **overrides):
+        data = dict(loading_port=self.port, container_size=self.container, container_type=self.container,
+                    weight=1000, unloading_place='Адрес v41', delivery_cost=50, currency=self.usd,
+                    valid_from=date(2026, 3, 1), valid_to=date(2026, 6, 30))
+        data.update(overrides)
+        return AutoDelivery.objects.create(**data)
+
+    def test_freight_hidden_from_commerce_in_list_and_detail(self):
+        FreightRates.objects.filter(pk=self.freight.pk).update(commerce_hidden=True)
+        self.assertEqual(len(self.client.get(reverse('rates:freightrate_list')).context['rates']), 1)
+        self.assertEqual(self.client.get(reverse('rates:freightrate_detail', args=[self.freight.pk])).status_code, 200)
+        self._commerce_login()
+        listing = self.client.get(reverse('rates:freightrate_list'))
+        self.assertEqual(len(listing.context['rates']), 0)
+        self.assertEqual(self.client.get(reverse('rates:freightrate_detail', args=[self.freight.pk])).status_code, 404)
+
+    def test_calculator_excludes_hidden_from_commerce(self):
+        self._mk_freight()
+        FreightRates.objects.filter(pk=self.freight.pk).update(commerce_hidden=True)
+        params = dict(pol=self.port.pk, pod=self.pod.pk, date='2026-03-01')
+        logist_rows = len(self.client.get(reverse('rates:route_calculator'), params).context['rows'])
+        self.assertEqual(logist_rows, 2)
+        self._commerce_login()
+        commerce_rows = len(self.client.get(reverse('rates:route_calculator'), params).context['rows'])
+        self.assertEqual(commerce_rows, 1)
+
+    def test_schedule_list_hidden_from_commerce(self):
+        self._mk_schedule(vessel='Скрытое судно')
+        self._mk_schedule(vessel='Видимое судно')
+        VesselSchedule.objects.filter(vessel='Скрытое судно').update(commerce_hidden=True)
+        self.assertEqual(len(self.client.get(reverse('rates:schedule_list')).context['rates']), 2)
+        self._commerce_login()
+        listing = self.client.get(reverse('rates:schedule_list'))
+        self.assertEqual(len(listing.context['rates']), 1)
+        self.assertContains(listing, 'Видимое судно')
+        self.assertNotContains(listing, 'Скрытое судно')
+
+    def test_record_toggle_flips_both_flags_for_every_kind(self):
+        records = {
+            'freight': self._mk_freight(),
+            'schedule': self._mk_schedule(),
+            'railimport': self._mk_rail(),
+            'railexport': self._mk_rail(export=True),
+            'containerrelease': self._mk_container(),
+            'autodelivery': self._mk_auto(),
+        }
+        for kind, record in records.items():
+            for flag in ('api_shared', 'commerce_hidden'):
+                with self.subTest(kind=kind, flag=flag):
+                    url = reverse('rates:record_toggle', args=[kind, record.pk, flag])
+                    self.assertEqual(self.client.get(url).status_code, 405)
+                    self.client.post(url)
+                    record.refresh_from_db()
+                    self.assertTrue(getattr(record, flag))
+                    self.client.post(url)
+                    record.refresh_from_db()
+                    self.assertFalse(getattr(record, flag))
+
+    def test_extra_api_endpoints_require_token_and_respect_flag(self):
+        cases = [
+            ('rates:api_schedules', self._mk_schedule()),
+            ('rates:api_rail_import', self._mk_rail()),
+            ('rates:api_rail_export', self._mk_rail(export=True)),
+            ('rates:api_containers', self._mk_container()),
+            ('rates:api_auto_delivery', self._mk_auto()),
+        ]
+        for url_name, record in cases:
+            with self.subTest(url=url_name):
+                self.assertEqual(self.client.get(reverse(url_name)).status_code, 401)
+                self.assertEqual(self._api(url_name).json()['count'], 0)
+                record.api_shared = True
+                record.save(update_fields=['api_shared'])
+                data = self._api(url_name).json()
+                self.assertEqual(data['count'], 1, data)
+                self.assertEqual(data['rates'][0]['id'], record.pk)
+
+    def test_extra_api_rejects_writes(self):
+        self._mk_schedule()
+        response = self.client.post(reverse('rates:api_schedules'), {}, HTTP_AUTHORIZATION='Bearer secret-token')
+        self.assertEqual(response.status_code, 405)
+
+    def test_containers_api_date_filter(self):
+        record = self._mk_container()
+        record.api_shared = True
+        record.save(update_fields=['api_shared'])
+        self.assertEqual(self._api('rates:api_containers', params={'on': '2026-03-15'}).json()['count'], 1)
+        self.assertEqual(self._api('rates:api_containers', params={'on': '2026-08-01'}).json()['count'], 0)
+        self.assertEqual(self._api('rates:api_containers', params={'on': 'bad'}).status_code, 400)
+
+    def test_freight_excel_import_sets_visibility_flags(self):
+        from .excel_import import import_rows
+        row = {'valid_from': '2026-03-01', 'valid_to': '2026-06-30', 'shipping_line': 'Линия',
+               'pol': 'POL', 'pod': 'POD', 'container_size_text': '40', 'container_type_text': 'HC',
+               'freight_rate': '1500', 'currency': 'USD', 'freight_terms_in_pol': 'FI',
+               'freight_terms_in_pod': 'FO', 'api_shared': 'да', 'commerce_hidden': 'да'}
+        result = import_rows([(2, row, None)])
+        self.assertEqual(result['errors'], [], result)
+        self.assertEqual(result['created'], 1)
+        rate = FreightRates.objects.get(freight_rate=1500)
+        self.assertTrue(rate.api_shared)
+        self.assertTrue(rate.commerce_hidden)
+        # Старый файл без новых колонок: флаги выключены.
+        old_row = {k: v for k, v in row.items() if k not in ('api_shared', 'commerce_hidden')}
+        old_row['freight_rate'] = '1600'
+        old_row['valid_to'] = '2026-12-31'
+        result = import_rows([(3, old_row, None)])
+        self.assertEqual(result['errors'], [], result)
+        rate = FreightRates.objects.get(freight_rate=1600)
+        self.assertFalse(rate.api_shared)
+        self.assertFalse(rate.commerce_hidden)
+
+    def test_schedule_excel_import_sets_flags(self):
+        from .tariff_excel import SPECS, import_tariffs
+        row = {'line': 'Линия', 'vessel': 'Excel Ship', 'space_available': 'Да', 'containers_available': 'Да',
+               'pol': 'POL', 'cut_off': '01.03.2026', 'etd': '05.03.2026', 'pod': 'POD',
+               'eta': '10.03.2026', 'api_shared': 'да', 'commerce_hidden': 'нет'}
+        result = import_tariffs([(2, row, None)], SPECS['schedule'])
+        self.assertEqual(result['errors'], [], result)
+        self.assertEqual(result['created'], 1)
+        schedule = VesselSchedule.objects.get(vessel='Excel Ship')
+        self.assertTrue(schedule.api_shared)
+        self.assertFalse(schedule.commerce_hidden)
+
+    def test_templates_include_visibility_columns(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        for name in ('freight', 'schedule'):
+            with self.subTest(template=name):
+                response = self.client.get(reverse(f'rates:{name}_excel_template'))
+                headers = next(load_workbook(BytesIO(response.content)).active.values)
+                self.assertIn('В API', headers)
+                self.assertIn('Скрыт от commerce', headers)
+
+    def test_all_lists_render_toggle_buttons(self):
+        self._mk_freight()
+        self._mk_schedule()
+        self._mk_rail()
+        self._mk_rail(export=True)
+        self._mk_container()
+        self._mk_auto()
+        for name in ('freightrate_list', 'schedule_list', 'railimport_list', 'railexport_list',
+                     'containerrelease_list', 'autodelivery_list'):
+            with self.subTest(list=name):
+                response = self.client.get(reverse(f'rates:{name}'))
+                self.assertContains(response, '/toggle/')
+
+

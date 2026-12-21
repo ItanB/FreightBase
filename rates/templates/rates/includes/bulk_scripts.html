@@ -40,5 +40,20 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     fbBulkRefresh();
 });
+function fbApiToggle(btn) {
+    var form = document.createElement('form');
+    form.method = 'POST';
+    form.action = btn.dataset.url;
+    var csrf = document.querySelector('#bulk-form [name=csrfmiddlewaretoken]');
+    if (csrf) {
+        var input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = 'csrfmiddlewaretoken';
+        input.value = csrf.value;
+        form.appendChild(input);
+    }
+    document.body.appendChild(form);
+    form.submit();
+}
 </script>
 {% endif %}

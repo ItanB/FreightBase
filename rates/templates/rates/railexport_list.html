@@ -1,4 +1,4 @@
 {% extends 'base.html' %}
 {% block title %}Ж/Д тарифы — экспорт{% endblock %}
 {% block container_class %}container-fluid{% endblock %}
-{% block content %}{% include 'rates/rail_list_content.html' with title='Ж/Д тарифы — экспорт' direction='export' list_url='rates:railexport_list' import_url='rates:railexport_excel_import' export_url='rates:railexport_excel_export' create_url='rates:railexport_create' detail_url='rates:railexport_detail' update_url='rates:railexport_update' delete_url='rates:railexport_delete' %}{% endblock %}
+{% block content %}{% include 'rates/rail_list_content.html' with title='Ж/Д тарифы — экспорт' direction='export' toggle_kind='railexport' list_url='rates:railexport_list' import_url='rates:railexport_excel_import' export_url='rates:railexport_excel_export' create_url='rates:railexport_create' detail_url='rates:railexport_detail' update_url='rates:railexport_update' delete_url='rates:railexport_delete' %}{% endblock %}

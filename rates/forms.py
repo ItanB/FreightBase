@@ -19,7 +19,8 @@ class FreightRatesForm(forms.ModelForm):
             'freight_rate', 'currency', 'pol', 'pod', 'freight_terms_in_pol',
             'freight_terms_in_pod', 'terminal', 'city', 'drop_off_included',
             'pick_up', 'pick_up_included',
-            'special_rate_note', 'comments', 'from_forwarder', 'thc_3d_included'
+            'special_rate_note', 'comments', 'from_forwarder', 'thc_3d_included',
+            'api_shared', 'commerce_hidden'
         ]
         widgets = {
             'valid_from': forms.DateInput(attrs={'type': 'date'}),

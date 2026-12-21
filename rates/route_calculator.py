@@ -45,6 +45,7 @@ class RouteSearchForm(forms.Form):
     only_space = forms.BooleanField(label='Только с местами на судах', required=False, widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}))
 
     def __init__(self, *args, **kwargs):
+        self.exclude_hidden = kwargs.pop('exclude_hidden', False)
         super().__init__(*args, **kwargs)
         # «Финальный адрес» — только записи, действующие на дату расчёта.
         on = timezone.localdate()
@@ -56,9 +57,12 @@ class RouteSearchForm(forms.Form):
                 parsed = None
             if parsed:
                 on = parsed
-        places = list(AutoDelivery.objects.exclude(unloading_place='').filter(
+        places_qs = AutoDelivery.objects.exclude(unloading_place='').filter(
             valid_from__lte=on, valid_to__gte=on,
-        ).values_list('unloading_place', flat=True).distinct().order_by('unloading_place'))
+        )
+        if self.exclude_hidden:
+            places_qs = places_qs.exclude(commerce_hidden=True)
+        places = list(places_qs.values_list('unloading_place', flat=True).distinct().order_by('unloading_place'))
         self.has_final_addresses = bool(places)
         self.fields['final_address'].choices = [('', '—')] + [(place, place) for place in places]
 
@@ -141,7 +145,7 @@ def terminals_match(freight, sailing):
     return False
 
 
-def build_routes(search, options=None):
+def build_routes(search, options=None, exclude_hidden=False):
     pol, pod, city, on_date = search.get('pol'), search.get('pod'), search.get('city'), search['date']
     origin_city = search.get('origin_city')
     origin_address = (search.get('origin_address') or '').strip()
@@ -170,6 +174,8 @@ def build_routes(search, options=None):
         freight_qs = freight_qs.filter(container_size__size__iexact=container.size, container_type__type__iexact=container.type)
     if not include_special:
         freight_qs = freight_qs.filter(Q(special_rate_note__isnull=True) | Q(special_rate_note=''))
+    if exclude_hidden:
+        freight_qs = freight_qs.exclude(commerce_hidden=True)
     rail_qs = None
     if mode == 'city':
         rail_qs = RailTariffImport.objects.filter(
@@ -188,11 +194,15 @@ def build_routes(search, options=None):
         ).order_by('operator__name', 'station__station', 'pk')
     if rail_qs is not None and container:
         rail_qs = rail_qs.filter(container_size__size__iexact=container.size, container_type__type__iexact=container.type)
+    if rail_qs is not None and exclude_hidden:
+        rail_qs = rail_qs.exclude(commerce_hidden=True)
     departures = VesselSchedule.objects.filter(etd__gte=on_date)
     if pol:
         departures = departures.filter(pol=pol)
     if pod:
         departures = departures.filter(pod=pod)
+    if exclude_hidden:
+        departures = departures.exclude(commerce_hidden=True)
     schedules = {}
     for departure in departures:
         schedules.setdefault((departure.line_id, departure.pod_id), []).append(departure)
@@ -242,12 +252,15 @@ def build_routes(search, options=None):
                 dest_q |= Q(return_city_id=city.pk)
             releases = []
             if place_q and dest_q:
-                releases = list(ContainerRelease.objects.filter(
+                release_qs = ContainerRelease.objects.filter(
                     place_q & dest_q,
                     container_size=freight.container_size,
                     container_type=freight.container_type,
                     valid_from__lte=on_date, valid_to__gte=on_date,
-                ).select_related('currency', 'owner', 'issue_port', 'issue_city', 'return_port', 'return_city'))
+                )
+                if exclude_hidden:
+                    release_qs = release_qs.exclude(commerce_hidden=True)
+                releases = list(release_qs.select_related('currency', 'owner', 'issue_port', 'issue_city', 'return_port', 'return_city'))
             if not releases:
                 soc_issue = 'not_found'
             else:

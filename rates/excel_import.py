@@ -45,6 +45,8 @@ COLUMNS = [
     ('pick_up', 'Pick-up', False),
     ('pick_up_included', 'Ставка уже включает pick up', False),
     ('thc_3d_included', 'Включить THC 3-й категории', False),
+    ('api_shared', 'В API', False),
+    ('commerce_hidden', 'Скрыт от commerce', False),
 ]
 
 
@@ -310,6 +312,8 @@ def prepare_row(row, directories):
         'pick_up': pick_up.pk if pick_up else '',
         'pick_up_included': read_bool(row.get('pick_up_included'), 'Ставка уже включает pick up'),
         'thc_3d_included': read_bool(row.get('thc_3d_included'), 'Включить THC 3-й категории'),
+        'api_shared': read_bool(row.get('api_shared'), 'В API'),
+        'commerce_hidden': read_bool(row.get('commerce_hidden'), 'Скрыт от commerce'),
     }
     form = ImportFreightForm(data=form_data)
     if not form.is_valid():

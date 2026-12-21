@@ -13,11 +13,21 @@ class ShippingLines(models.Model):
     lines = models.CharField(max_length=255, unique=True, verbose_name="Название линии")
     contract_number = models.CharField(
         max_length=255, blank=True, verbose_name="Номер договора с линией")
-    dd_free_days = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Demurrage/detention свободный период, сут")
-    dd_daily_cost = models.DecimalField(
+    dd_free_days_20 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Demurrage/detention свободный период, сут, 20'")
+    dd_free_days_40 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Demurrage/detention свободный период, сут, 40'")
+    dd_daily_cost_20 = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость в день сверх свободного периода")
+        verbose_name="Стоимость в день сверх свободного периода, 20'")
+    dd_daily_cost_40 = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость в день сверх свободного периода, 40'")
+    dd_currency = models.ForeignKey(
+        'Currencies', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='shipping_lines_dd',
+        verbose_name="Валюта demurrage/detention")
+    comments = models.TextField("Комментарии", blank=True)
 
     def __str__(self):
         return self.lines
@@ -76,16 +86,31 @@ class Terminals(models.Model):
         to_field='id'  # связь по первичному ключу, но можно явно указать поле 'sea_ports'? Лучше по id
     )
     terminal = models.CharField(max_length=255, verbose_name="Терминал")
-    storage_free_days_import = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут")
-    storage_daily_cost_import = models.DecimalField(
+    storage_free_days_import_20 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут, 20'")
+    storage_free_days_import_40 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут, 40'")
+    storage_daily_cost_import_20 = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут импорт")
-    storage_free_days_export = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут")
-    storage_daily_cost_export = models.DecimalField(
+        verbose_name="Стоимость свыше свободного периода в сут импорт, 20'")
+    storage_daily_cost_import_40 = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут экспорт")
+        verbose_name="Стоимость свыше свободного периода в сут импорт, 40'")
+    storage_free_days_export_20 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут, 20'")
+    storage_free_days_export_40 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут, 40'")
+    storage_daily_cost_export_20 = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость свыше свободного периода в сут экспорт, 20'")
+    storage_daily_cost_export_40 = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость свыше свободного периода в сут экспорт, 40'")
+    storage_currency = models.ForeignKey(
+        'Currencies', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='terminals_storage',
+        verbose_name="Валюта хранения")
+    comments = models.TextField("Комментарии", blank=True)
 
     def __str__(self):
         return f"{self.terminal} ({self.port.sea_ports})"
@@ -674,6 +699,19 @@ class FreightRates(models.Model):
         verbose_name="Включить THC 3-й категории в общую ставку",
     )
 
+    # -------- Внешний API --------
+    api_shared = models.BooleanField(
+        default=False,
+        verbose_name="Доступен во внешнем API",
+        help_text="Если включено, ставка отдаётся внешнему API (калькулятор партнёра) по секретному токену. По умолчанию скрыта.",
+    )
+    commerce_hidden = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Скрыт от commerce",
+        help_text="Если включено, запись не видна пользователям с ролью commerce (в приложении).",
+    )
+
     # -------- Meta --------
     class Meta:
         verbose_name = "Ставка фрахта"
@@ -812,16 +850,38 @@ class RailStations(models.Model):
         related_name='rail_stations'
     )
     station = models.CharField(max_length=255, verbose_name="Название станции")
-    storage_free_days_import = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут")
-    storage_daily_cost_import = models.DecimalField(
+    storage_free_days_import_20 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут, 20'")
+    storage_free_days_import_40 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут, 40'")
+    storage_daily_cost_import_20 = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут импорт")
-    storage_free_days_export = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут")
-    storage_daily_cost_export = models.DecimalField(
+        verbose_name="Стоимость свыше свободного периода в сут импорт, 20'")
+    storage_daily_cost_import_40 = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут экспорт")
+        verbose_name="Стоимость свыше свободного периода в сут импорт, 40'")
+    storage_free_days_export_20 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут, 20'")
+    storage_free_days_export_40 = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут, 40'")
+    storage_daily_cost_export_20 = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость свыше свободного периода в сут экспорт, 20'")
+    storage_daily_cost_export_40 = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Стоимость свыше свободного периода в сут экспорт, 40'")
+    storage_currency = models.ForeignKey(
+        'Currencies', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='railstations_storage',
+        verbose_name="Валюта хранения")
+    comments = models.TextField("Комментарии", blank=True)
+    raskreditaciya = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Раскредитация")
+    raskreditaciya_currency = models.ForeignKey(
+        'Currencies', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='railstations_raskreditaciya',
+        verbose_name="Валюта раскредитации")
 
     def __str__(self):
         return f"{self.station} ({self.city.name})"
@@ -1048,6 +1108,21 @@ class RailTariffImport(models.Model):
         if self.terminal_id and self.port_id and self.terminal.port_id != self.port_id:
             raise ValidationError({'terminal': 'Терминал не относится к порту отправления.'})
 
+    api_shared = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Доступен во внешнем API",
+        help_text="Если включено, запись отдаётся внешнему API по секретному токену. По умолчанию скрыта.",
+    )
+    commerce_hidden = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Скрыт от commerce",
+        help_text="Если включено, запись не видна пользователям с ролью commerce (в приложении).",
+    )
+
+    comments = models.TextField('Комментарии', blank=True)
+
     class Meta:
         verbose_name = "Ж/Д тариф (импорт)"
         verbose_name_plural = "Ж/Д тарифы (импорт)"
@@ -1141,6 +1216,21 @@ class RailTariffExport(models.Model):
     valid_from = models.DateField(verbose_name="Дата начала действия")
     valid_to = models.DateField(verbose_name="Дата окончания действия")
 
+    api_shared = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Доступен во внешнем API",
+        help_text="Если включено, запись отдаётся внешнему API по секретному токену. По умолчанию скрыта.",
+    )
+    commerce_hidden = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Скрыт от commerce",
+        help_text="Если включено, запись не видна пользователям с ролью commerce (в приложении).",
+    )
+
+    comments = models.TextField('Комментарии', blank=True)
+
     class Meta:
         verbose_name = "Ж/Д тариф (экспорт)"
         verbose_name_plural = "Ж/Д тарифы (экспорт)"
@@ -1211,6 +1301,19 @@ class VesselSchedule(models.Model):
     )
     eta = models.DateField('Дата прихода (ETA)')
     comments = models.TextField('Комментарии', blank=True)
+
+    api_shared = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Доступен во внешнем API",
+        help_text="Если включено, запись отдаётся внешнему API по секретному токену. По умолчанию скрыта.",
+    )
+    commerce_hidden = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Скрыт от commerce",
+        help_text="Если включено, запись не видна пользователям с ролью commerce (в приложении).",
+    )
 
     class Meta:
         verbose_name = 'Судозаход'
@@ -1316,6 +1419,19 @@ class ContainerRelease(models.Model):
         return (f'{self.owner} · {self.container_size.size}/{self.container_type.type} · '
                 f'{issue} → {target} · {self.issue_rate} {self.currency}')
 
+    api_shared = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Доступен во внешнем API",
+        help_text="Если включено, запись отдаётся внешнему API по секретному токену. По умолчанию скрыта.",
+    )
+    commerce_hidden = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Скрыт от commerce",
+        help_text="Если включено, запись не видна пользователям с ролью commerce (в приложении).",
+    )
+
     class Meta:
         verbose_name = 'Выдача контейнера'
         verbose_name_plural = 'Выдачи контейнеров'
@@ -1377,6 +1493,19 @@ class AutoDelivery(models.Model):
     def __str__(self):
         place = self.loading_port or self.loading_city or self.loading_station
         return f'{place} → {self.unloading_place} · {self.container_size.size}/{self.container_type.type}'
+
+    api_shared = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Доступен во внешнем API",
+        help_text="Если включено, запись отдаётся внешнему API по секретному токену. По умолчанию скрыта.",
+    )
+    commerce_hidden = models.BooleanField(
+        default=False,
+        blank=True,
+        verbose_name="Скрыт от commerce",
+        help_text="Если включено, запись не видна пользователям с ролью commerce (в приложении).",
+    )
 
     class Meta:
         verbose_name = 'Авто доставка'

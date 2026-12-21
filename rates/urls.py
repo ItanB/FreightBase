@@ -2,13 +2,15 @@ from django.contrib.auth.views import LoginView, LogoutView
 from django.urls import path
 
 from . import models
+from .api import (api_auto_delivery, api_containers, api_rates, api_rail_export,
+                  api_rail_import, api_schedules)
 from .bulk import tariff_bulk
 from .excel_export import excel_export
 from .views import (
     FreightRatesListView, FreightRatesCreateView, excel_import, excel_template,
     route_calculator, RateDetailView,
     ScheduleListView, ScheduleCreateView, ScheduleUpdateView, ScheduleDeleteView,
-    FreightRatesUpdateView, FreightRatesDeleteView,
+    FreightRatesUpdateView, FreightRatesDeleteView, record_toggle,
     DropOffListView, DropOffCreateView, DropOffUpdateView, DropOffDeleteView,
     PickUpListView, PickUpCreateView, PickUpUpdateView, PickUpDeleteView,
     ExchangeRateListView, ExchangeRateCreateView, ExchangeRateUpdateView, ExchangeRateDeleteView,
@@ -51,6 +53,13 @@ urlpatterns = [
         model=models.FreightRates, list_url='rates:freightrate_list'), name='freightrate_detail'),
     path('freight/<int:pk>/edit/', FreightRatesUpdateView.as_view(), name='freightrate_update'),
     path('freight/<int:pk>/delete/', FreightRatesDeleteView.as_view(), name='freightrate_delete'),
+    path('toggle/<kind>/<int:pk>/<flag>/', record_toggle, name='record_toggle'),
+    path('api/rates/', api_rates, name='api_rates'),
+    path('api/schedules/', api_schedules, name='api_schedules'),
+    path('api/rail/import/', api_rail_import, name='api_rail_import'),
+    path('api/rail/export/', api_rail_export, name='api_rail_export'),
+    path('api/containers/', api_containers, name='api_containers'),
+    path('api/auto-delivery/', api_auto_delivery, name='api_auto_delivery'),
     path('freight/localcosts_list', LocalCostsListView.as_view(), name='localcosts_list'),
     path('freight/localcosts/create/', LocalCostsCreateView.as_view(), name='localcosts_create'),
     path('freight/localcosts/<int:pk>/', RateDetailView.as_view(

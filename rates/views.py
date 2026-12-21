@@ -1,5 +1,8 @@
 from datetime import date
 
+from django.core.exceptions import FieldDoesNotExist
+from django.http import Http404, HttpResponseNotAllowed
+from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
 from django.views.generic import ListView, CreateView, UpdateView, DeleteView, DetailView
 from django.contrib.messages.views import SuccessMessageMixin
@@ -17,11 +20,11 @@ class FreightRatesListView(ListView):
     paginate_by = 25
 
     def get_queryset(self):
-        queryset = super().get_queryset().select_related(
+        queryset = _visible_to(self.request, super().get_queryset().select_related(
             'shipping_line', 'container_size', 'container_type', 'currency',
             'pol', 'pod', 'freight_terms_in_pol', 'freight_terms_in_pod',
             'terminal', 'city', 'agent'
-        )
+        ))
         # Фильтрация по параметрам
         q = self.request.GET.get('q')
         if q:
@@ -105,7 +108,8 @@ class FreightRatesCreateView(FreightCalculationFormMixin, SuccessMessageMixin, C
             except (FreightRates.DoesNotExist, ValueError, TypeError):
                 return initial
             for field in source._meta.fields:
-                if field.primary_key:
+                if field.primary_key or field.name in ('api_shared', 'commerce_hidden'):
+                    # Копия не должна сама открывать запись внешнему API или commerce.
                     continue
                 # Ключ initial — имя поля формы (для FK оно != attname).
                 initial[field.name] = getattr(source, field.name)
@@ -124,6 +128,41 @@ class FreightRatesDeleteView(SuccessMessageMixin, DeleteView):
     template_name = 'rates/freightrate_confirm_delete.html'
     success_url = reverse_lazy('rates:freightrate_list')
     success_message = 'Ставка удалена.'
+
+
+RECORD_TOGGLE_KINDS = {
+    'freight': (FreightRates, 'rates:freightrate_list'),
+    'schedule': (VesselSchedule, 'rates:schedule_list'),
+    'railimport': (RailTariffImport, 'rates:railimport_list'),
+    'railexport': (RailTariffExport, 'rates:railexport_list'),
+    'containerrelease': (ContainerRelease, 'rates:containerrelease_list'),
+    'autodelivery': (AutoDelivery, 'rates:autodelivery_list'),
+}
+
+
+def _visible_to(request, queryset):
+    """Commerce не видит записи, скрытые от роли commerce."""
+    if request.user.is_authenticated and not getattr(request, 'can_edit', False):
+        try:
+            queryset.model._meta.get_field('commerce_hidden')
+        except FieldDoesNotExist:
+            return queryset
+        return queryset.exclude(commerce_hidden=True)
+    return queryset
+
+
+def record_toggle(request, kind, pk, flag):
+    """POST: переключить флаг видимости записи (api_shared / commerce_hidden)."""
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+    entry = RECORD_TOGGLE_KINDS.get(kind)
+    if entry is None or flag not in ('api_shared', 'commerce_hidden'):
+        raise Http404
+    model, list_url = entry
+    obj = get_object_or_404(model, pk=pk)
+    setattr(obj, flag, not getattr(obj, flag))
+    obj.save(update_fields=[flag])
+    return redirect(list_url)
 
 
 # Модель → имя URL создания для кнопки «Создать копию» (директории не копируются).
@@ -146,7 +185,7 @@ class RateDetailView(DetailView):
 
     def get_queryset(self):
         relations = [field.name for field in self.model._meta.fields if field.many_to_one]
-        return super().get_queryset().select_related(*relations)
+        return _visible_to(self.request, super().get_queryset().select_related(*relations))
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -198,7 +237,7 @@ class FilteredTariffListView(ListView):
     ordering_fields = ('-valid_from', '-pk')
 
     def get_queryset(self):
-        queryset = super().get_queryset().select_related(*self.related_fields)
+        queryset = _visible_to(self.request, super().get_queryset().select_related(*self.related_fields))
         q = self.request.GET.get('q', '').strip()
         if q:
             search = Q()
@@ -633,10 +672,12 @@ def excel_template(request, kind='freight'):
 @require_http_methods(['GET', 'POST'])
 def route_calculator(request):
     from .route_calculator import RouteSearchForm, build_routes
-    form = RouteSearchForm(request.POST if request.method == 'POST' else request.GET or None)
+    form = RouteSearchForm(request.POST if request.method == 'POST' else request.GET or None,
+                          exclude_hidden=not request.can_edit)
     rows, truncated = None, False
     if form.is_bound and form.is_valid():
-        rows, truncated = build_routes(form.cleaned_data, request.POST if request.method == 'POST' else None)
+        rows, truncated = build_routes(form.cleaned_data, request.POST if request.method == 'POST' else None,
+                                      exclude_hidden=not request.can_edit)
         if request.method == 'POST' and request.POST.get('action') == 'export':
             if any(row['opts']['errors'] for row in rows):
                 form.add_error(None, 'Исправьте ошибки стоимости авто перед выгрузкой.')
