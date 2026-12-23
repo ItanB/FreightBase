@@ -13,20 +13,6 @@ class ShippingLines(models.Model):
     lines = models.CharField(max_length=255, unique=True, verbose_name="Название линии")
     contract_number = models.CharField(
         max_length=255, blank=True, verbose_name="Номер договора с линией")
-    dd_free_days_20 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Demurrage/detention свободный период, сут, 20'")
-    dd_free_days_40 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Demurrage/detention свободный период, сут, 40'")
-    dd_daily_cost_20 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость в день сверх свободного периода, 20'")
-    dd_daily_cost_40 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость в день сверх свободного периода, 40'")
-    dd_currency = models.ForeignKey(
-        'Currencies', on_delete=models.PROTECT, null=True, blank=True,
-        related_name='shipping_lines_dd',
-        verbose_name="Валюта demurrage/detention")
     comments = models.TextField("Комментарии", blank=True)
 
     def __str__(self):
@@ -35,6 +21,7 @@ class ShippingLines(models.Model):
     class Meta:
         verbose_name = "Морская линия"
         verbose_name_plural = "Морские линии"
+        ordering = ['lines']
 
 
 class Agents(models.Model):
@@ -55,7 +42,8 @@ class Agents(models.Model):
     class Meta:
         verbose_name = "Агент"
         verbose_name_plural = "Агенты"
-        unique_together = ('line', 'agents')  # чтобы не было дублей агента в рамках одной линии
+        unique_together = ('line', 'agents')
+        ordering = ['agents']  # чтобы не было дублей агента в рамках одной линии
 
 
 class Ports(models.Model):
@@ -72,6 +60,7 @@ class Ports(models.Model):
         verbose_name = "Порт"
         verbose_name_plural = "Порты"
         unique_together = ('country', 'sea_ports')
+        ordering = ['sea_ports', 'country']
 
 
 class Terminals(models.Model):
@@ -86,30 +75,6 @@ class Terminals(models.Model):
         to_field='id'  # связь по первичному ключу, но можно явно указать поле 'sea_ports'? Лучше по id
     )
     terminal = models.CharField(max_length=255, verbose_name="Терминал")
-    storage_free_days_import_20 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут, 20'")
-    storage_free_days_import_40 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут, 40'")
-    storage_daily_cost_import_20 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут импорт, 20'")
-    storage_daily_cost_import_40 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут импорт, 40'")
-    storage_free_days_export_20 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут, 20'")
-    storage_free_days_export_40 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут, 40'")
-    storage_daily_cost_export_20 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут экспорт, 20'")
-    storage_daily_cost_export_40 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут экспорт, 40'")
-    storage_currency = models.ForeignKey(
-        'Currencies', on_delete=models.PROTECT, null=True, blank=True,
-        related_name='terminals_storage',
-        verbose_name="Валюта хранения")
     comments = models.TextField("Комментарии", blank=True)
 
     def __str__(self):
@@ -119,6 +84,7 @@ class Terminals(models.Model):
         verbose_name = "Терминал"
         verbose_name_plural = "Терминалы"
         unique_together = ('port', 'terminal')
+        ordering = ['terminal']
 
 
 class ContainerSizesTypes(models.Model):
@@ -135,6 +101,7 @@ class ContainerSizesTypes(models.Model):
         verbose_name = "Типоразмер контейнера"
         verbose_name_plural = "Типоразмеры контейнеров"
         unique_together = ('size', 'type')
+        ordering = ['size', 'type']
 
 
 
@@ -148,6 +115,7 @@ class Currencies(models.Model):
         return self.currency
 
     class Meta:
+        ordering = ['currency']
         verbose_name = "Валюта"
         verbose_name_plural = "Валюты"
 
@@ -249,11 +217,19 @@ class LocalCosts(models.Model):
         related_name='thc_3d_costs'
     )
 
+    # Направление: сборы бывают импортными и экспортными; пусто — участвуют в обоих.
+    direction = models.CharField(
+        max_length=10, null=True, blank=True, default='',
+        choices=[('Импорт', 'Импорт'), ('Экспорт', 'Экспорт')],
+        verbose_name="Направление",
+        help_text="Пусто — сбор участвует и в импорте, и в экспорте.",
+    )
+
     class Meta:
         verbose_name = "Локальные сборы линии"
         verbose_name_plural = "Локальные сборы линий"
         unique_together = [
-            ['valid_from', 'valid_to', 'port', 'terminal', 'line', 'agent', 'container_size', 'container_type', 'container_ownership']
+            ['valid_from', 'valid_to', 'port', 'terminal', 'line', 'agent', 'container_size', 'container_type', 'container_ownership', 'direction']
         ]
         indexes = [
             models.Index(fields=['line', 'port', 'valid_from', 'valid_to']),
@@ -281,6 +257,12 @@ class LocalCostLineCharge(models.Model):
         on_delete=models.PROTECT,
         verbose_name="Валюта сбора",
         related_name='line_charges'
+    )
+    direction = models.CharField(
+        max_length=10, null=True, blank=True, default='',
+        choices=[('Импорт', 'Импорт'), ('Экспорт', 'Экспорт')],
+        verbose_name="Направление",
+        help_text="Пусто — сбор участвует и в импорте, и в экспорте.",
     )
 
     class Meta:
@@ -711,6 +693,12 @@ class FreightRates(models.Model):
         verbose_name="Скрыт от commerce",
         help_text="Если включено, запись не видна пользователям с ролью commerce (в приложении).",
     )
+    charges_over_rate = models.BooleanField(
+        null=True, blank=True,
+        verbose_name="Прибавлять сборы поверх ставки",
+        help_text="Для условий LIFO/FILO: прибавлять найденные локальные и доп. сборы к расчёту "
+                  "(для FIFO прибавляется всегда).",
+    )
 
     # -------- Meta --------
     class Meta:
@@ -822,6 +810,7 @@ class FreightTerm(models.Model):
     class Meta:
         verbose_name = "Фрахтовое условие"
         verbose_name_plural = "Фрахтовые условия"
+        ordering = ['code']
 
 
 class Cities(models.Model):
@@ -850,30 +839,6 @@ class RailStations(models.Model):
         related_name='rail_stations'
     )
     station = models.CharField(max_length=255, verbose_name="Название станции")
-    storage_free_days_import_20 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут, 20'")
-    storage_free_days_import_40 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период импорт, сут, 40'")
-    storage_daily_cost_import_20 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут импорт, 20'")
-    storage_daily_cost_import_40 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут импорт, 40'")
-    storage_free_days_export_20 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут, 20'")
-    storage_free_days_export_40 = models.PositiveIntegerField(
-        null=True, blank=True, verbose_name="Хранение свободный период экспорт, сут, 40'")
-    storage_daily_cost_export_20 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут экспорт, 20'")
-    storage_daily_cost_export_40 = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True,
-        verbose_name="Стоимость свыше свободного периода в сут экспорт, 40'")
-    storage_currency = models.ForeignKey(
-        'Currencies', on_delete=models.PROTECT, null=True, blank=True,
-        related_name='railstations_storage',
-        verbose_name="Валюта хранения")
     comments = models.TextField("Комментарии", blank=True)
     raskreditaciya = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
@@ -891,6 +856,74 @@ class RailStations(models.Model):
         verbose_name_plural = "Железнодорожные станции"
         unique_together = ('city', 'station')  # в одном городе не должно быть станций с одинаковым названием
         ordering = ['city__name', 'station']
+
+
+class StorageDemurrage(models.Model):
+    """
+    Прогрессивные ставки хранения и demurrage: строки-интервалы по суткам.
+    Тип определяется объектом: линия — demurrage/detention, терминал и станция — хранение.
+    Несколько строк с разными интервалами образуют прогрессивную сетку
+    (например: 0–10 сут — 20 $, 10–20 сут — 40 $, свыше 20 сут — 50 $).
+    """
+    DIRECTION_CHOICES = [('Импорт', 'Импорт'), ('Экспорт', 'Экспорт')]
+
+    line = models.ForeignKey(
+        'ShippingLines', on_delete=models.CASCADE, null=True, blank=True,
+        related_name='storage_tiers', verbose_name="Морская линия (demurrage)")
+    terminal = models.ForeignKey(
+        'Terminals', on_delete=models.CASCADE, null=True, blank=True,
+        related_name='storage_tiers', verbose_name="Терминал (хранение)")
+    station = models.ForeignKey(
+        'RailStations', on_delete=models.CASCADE, null=True, blank=True,
+        related_name='storage_tiers', verbose_name="Станция (хранение)")
+    container_size = models.ForeignKey(
+        'ContainerSizesTypes', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='storage_tiers', verbose_name="Размер контейнера",
+        help_text="Пусто — все размеры.",
+    )
+    direction = models.CharField(
+        max_length=10, null=True, blank=True, default='',
+        choices=DIRECTION_CHOICES, verbose_name="Направление",
+        help_text="Пусто — ставка действует и в импорте, и в экспорте.",
+    )
+    days_from = models.PositiveIntegerField(verbose_name="Интервал от, сут")
+    days_to = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Интервал до, сут",
+        help_text="Пусто — без верхней границы (например: свыше 20 сут).",
+    )
+    rate_per_day = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Ставка за сутки")
+    currency = models.ForeignKey(
+        'Currencies', on_delete=models.PROTECT,
+        related_name='storage_tiers', verbose_name="Валюта ставки")
+    comments = models.TextField("Комментарии", blank=True)
+
+    class Meta:
+        verbose_name = "Хранение и demurrage"
+        verbose_name_plural = "Хранение и demurrage"
+        ordering = ['days_from', 'pk']
+
+    def clean(self):
+        super().clean()
+        chosen = [name for name in ('line', 'terminal', 'station') if getattr(self, f'{name}_id')]
+        if len(chosen) != 1:
+            raise ValidationError('Укажите ровно одно: морскую линию, терминал или станцию.')
+        if self.days_from is not None and self.days_to is not None and self.days_to <= self.days_from:
+            raise ValidationError('«Интервал до» должен быть больше «Интервал от».')
+
+    @property
+    def target(self):
+        return self.line or self.terminal or self.station
+
+    @property
+    def kind(self):
+        return 'Demurrage/detention' if self.line_id else 'Хранение'
+
+    @property
+    def period_display(self):
+        return f'{self.days_from}–{self.days_to}' if self.days_to is not None else f'свыше {self.days_from}'
+
+    def __str__(self):
+        return f'{self.kind} {self.target} · {self.period_display} сут · {self.rate_per_day} {self.currency}'
 
 
 class DropOff(models.Model):

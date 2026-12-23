@@ -28,6 +28,7 @@ from .views import (
     RailStationsListView, RailStationsCreateView, RailStationsUpdateView, RailStationsDeleteView,
     ContainerReleaseListView, ContainerReleaseCreateView, ContainerReleaseUpdateView, ContainerReleaseDeleteView,
     AutoDeliveryListView, AutoDeliveryCreateView, AutoDeliveryUpdateView, AutoDeliveryDeleteView,
+    StorageDemurrageListView, StorageDemurrageAddView, StorageDemurrageUpdateView, StorageDemurrageDeleteView,
 )
 
 app_name = 'rates'
@@ -136,6 +137,10 @@ urlpatterns = [
     path('freight/rail-stations/create/', RailStationsCreateView.as_view(), name='railstations_create'),
     path('freight/rail-stations/<int:pk>/edit/', RailStationsUpdateView.as_view(), name='railstations_update'),
     path('freight/rail-stations/<int:pk>/delete/', RailStationsDeleteView.as_view(), name='railstations_delete'),
+    path('storage/', StorageDemurrageListView.as_view(), name='storagedemurrage_list'),
+    path('storage/add/', StorageDemurrageAddView.as_view(), name='storagedemurrage_add'),
+    path('storage/<int:pk>/edit/', StorageDemurrageUpdateView.as_view(), name='storagedemurrage_update'),
+    path('storage/<int:pk>/delete/', StorageDemurrageDeleteView.as_view(), name='storagedemurrage_delete'),
     path('containers/', ContainerReleaseListView.as_view(), name='containerrelease_list'),
     path('containers/create/', ContainerReleaseCreateView.as_view(), name='containerrelease_create'),
     path('containers/<int:pk>/', RateDetailView.as_view(

@@ -18,5 +18,18 @@
   <h2 class="h5">Дополнительные сборы</h2>
   <ul>{% for charge in charges %}<li>{{ charge }}</li>{% endfor %}</ul>
 {% endif %}
+{% if storage_title %}
+  <h2 class="h5 mt-3">{{ storage_title }}</h2>
+  <p class="text-muted small">Из раздела «Хранение и demurrage» — все типы, направления и интервалы.</p>
+  <div class="table-responsive"><table class="table table-sm table-striped align-middle">
+    <thead class="table-dark"><tr><th>Направление</th><th>Размер</th><th>Интервал от, сут</th><th>Интервал до, сут</th><th>Ставка за сутки</th><th>Валюта</th><th>Комментарий</th></tr></thead>
+    <tbody>{% for row in storage_rows %}
+    <tr><td>{{ row.direction|default:'Оба' }}</td><td>{{ row.container_size|default:'все' }}</td>
+      <td>{{ row.days_from }}</td><td>{{ row.days_to|default:'—' }}</td>
+      <td>{{ row.rate_per_day }}</td><td>{{ row.currency.currency }}</td><td class="text-break">{{ row.comments|default:'—' }}</td></tr>
+    {% empty %}<tr><td colspan="7" class="text-center">Пока нет строк — заведите их в разделе «Хранение и demurrage».</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+{% endif %}
 {% if calculation %}{% include 'rates/includes/freight_calculation.html' with readonly=True %}{% endif %}
 {% endblock %}

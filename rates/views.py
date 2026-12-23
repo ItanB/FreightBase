@@ -4,7 +4,7 @@ from django.core.exceptions import FieldDoesNotExist
 from django.http import Http404, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
-from django.views.generic import ListView, CreateView, UpdateView, DeleteView, DetailView
+from django.views.generic import View, ListView, CreateView, UpdateView, DeleteView, DetailView
 from django.contrib.messages.views import SuccessMessageMixin
 from django.db.models import Q
 from .models import (VesselSchedule, FreightRates, LocalCosts, DropOff, PickUp, RailTariffImport,
@@ -214,6 +214,11 @@ class RateDetailView(DetailView):
                            drop_included=rate.drop_off_included)
         elif isinstance(rate, LocalCosts):
             context['charges'] = rate.line_charges.select_related('currency')
+        elif isinstance(rate, (ShippingLines, Terminals, RailStations)):
+            # Хранение/demurrage подтягиваются из раздела «Хранение и demurrage».
+            context['storage_title'] = 'Demurrage/detention' if isinstance(rate, ShippingLines) else 'Хранение'
+            context['storage_rows'] = rate.storage_tiers.select_related(
+                'container_size', 'currency').order_by('days_from', 'pk')
         context['copy_url'] = COPY_CREATE_URLS.get(self.model)
         return context
 
@@ -953,3 +958,76 @@ OperatorsListView, OperatorsCreateView, OperatorsUpdateView, OperatorsDeleteView
 RailStationsListView, RailStationsCreateView, RailStationsUpdateView, RailStationsDeleteView = directory_views(
     RailStations, 'railstations', 'Железнодорожная станция', search_fields=('station', 'city__name'),
     detail_field='station')
+
+
+# ---- Хранение и demurrage: строки-интервалы (прогрессивные ставки) ----
+from django.contrib import messages
+from django.forms import modelformset_factory
+from .models import StorageDemurrage
+
+StorageDemurrageForm = make_directory_form(StorageDemurrage)
+StorageDemurrageFormSet = modelformset_factory(
+    StorageDemurrage, form=StorageDemurrageForm, extra=3, can_delete=False,
+)
+
+
+class StorageDemurrageListView(ListView):
+    model = StorageDemurrage
+    template_name = 'rates/storagedemurrage_list.html'
+    paginate_by = 25
+
+    def get_queryset(self):
+        queryset = StorageDemurrage.objects.select_related(
+            'line', 'terminal__port', 'station__city', 'currency',
+        ).order_by('days_from', 'pk')
+        direction = self.request.GET.get('direction', '')
+        if direction in ('Импорт', 'Экспорт'):
+            queryset = queryset.filter(direction=direction)
+        q = self.request.GET.get('q', '').strip()
+        if q:
+            queryset = queryset.filter(
+                Q(line__lines__icontains=q) | Q(terminal__terminal__icontains=q)
+                | Q(station__station__icontains=q) | Q(comments__icontains=q)
+            )
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['filter_params'] = self.request.GET.dict()
+        return context
+
+
+class StorageDemurrageAddView(View):
+    """Массовое добавление интервалов: динамические строки на одной странице."""
+    template_name = 'rates/storagedemurrage_formset.html'
+
+    def get(self, request):
+        formset = StorageDemurrageFormSet(queryset=StorageDemurrage.objects.none())
+        return render(request, self.template_name, {'formset': formset})
+
+    def post(self, request):
+        formset = StorageDemurrageFormSet(data=request.POST, queryset=StorageDemurrage.objects.none())
+        context = {'formset': formset}
+        if formset.is_valid():
+            saved = formset.save()
+            if saved:
+                messages.success(request, f'Сохранено интервалов: {len(saved)}.')
+                return redirect('rates:storagedemurrage_list')
+            context['form_error'] = 'Добавьте хотя бы один интервал.'
+        return render(request, self.template_name, context)
+
+
+class StorageDemurrageUpdateView(TariffFormViewMixin, UpdateView):
+    model = StorageDemurrage
+    form_class = StorageDemurrageForm
+    list_url = 'rates:storagedemurrage_list'
+    success_url = reverse_lazy('rates:storagedemurrage_list')
+    page_title = 'Хранение и demurrage'
+    success_message = 'Интервал сохранён.'
+
+
+class StorageDemurrageDeleteView(TariffDeleteViewMixin, DeleteView):
+    model = StorageDemurrage
+    list_url = 'rates:storagedemurrage_list'
+    success_url = reverse_lazy('rates:storagedemurrage_list')
+    page_title = 'Хранение и demurrage'

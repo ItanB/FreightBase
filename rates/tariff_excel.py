@@ -34,14 +34,16 @@ RAIL_HINT = ('Станция должна относиться к указанн
 SPECS = {
     'localcosts': ImportSpec(
         LocalCosts, 'Локальные сборы', PERIOD + ('line', 'agent', 'port', 'terminal') + CONTAINER +
-        ('conversion', 'thc', 'currency_thc', 'thc_3d_cat', 'currency_thc_3d_cat'),
-        'Агент должен относиться к линии, терминал — к порту. Конвертация — число от 0 до 100 (5 означает 5%).',
+        ('conversion', 'thc', 'currency_thc', 'thc_3d_cat', 'currency_thc_3d_cat', 'direction'),
+        'Агент должен относиться к линии, терминал — к порту. Конвертация — число от 0 до 100 (5 означает 5%). '
+        'Направление: «Импорт», «Экспорт» или пусто (оба направления).',
     ),
     'linecharge': ImportSpec(
         LocalCostLineCharge, 'Дополнительные сборы линий',
-        ('local_cost', 'charge_name', 'charge_amount', 'currency'),
+        ('local_cost', 'charge_name', 'charge_amount', 'currency', 'direction'),
         'Возьмите ID из первого столбца раздела «Локальные сборы». Для каждого сбора заполните отдельную '
-        'строку. Сумму укажите без валюты. Другая сумма или валюта создаст новый сбор, а не заменит старый.',
+        'строку. Сумму укажите без валюты. Другая сумма или валюта создаст новый сбор, а не заменит старый. '
+        'Направление: «Импорт», «Экспорт» или пусто (оба направления).',
     ),
     'dropoff': ImportSpec(
         DropOff, 'Drop-off', PERIOD + ('line', 'city') + CONTAINER + ('drop_off_cost', 'currency'),
@@ -201,6 +203,14 @@ class TariffDirectory(Directory):
                 data[key] = read_weight(value)
             elif isinstance(field, models.BooleanField):
                 data[key] = read_bool(value, label)
+            elif key == 'direction':
+                raw = text(value).strip().capitalize()
+                if not raw:
+                    data[key] = ''
+                elif raw in ('Импорт', 'Экспорт'):
+                    data[key] = raw
+                else:
+                    raise ValueError(f'{label}: укажите «Импорт», «Экспорт» или пусто (оба направления).')
             else:
                 data[key] = text(value)
         if 'valid_from' in data and data['valid_from'] > data['valid_to']:
@@ -216,7 +226,7 @@ def split_values(obj):
     """Separate the business key from amounts/availability that must not be overwritten."""
     if isinstance(obj, LocalCostLineCharge):
         # A local tariff may contain multiple components with the same name.
-        keys = ('local_cost', 'charge_name', 'charge_amount', 'currency')
+        keys = ('local_cost', 'charge_name', 'charge_amount', 'currency', 'direction')
     elif isinstance(obj, VesselSchedule):
         keys = ('line', 'vessel', 'pol', 'pod', 'etd')
     else:

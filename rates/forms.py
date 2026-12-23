@@ -20,7 +20,7 @@ class FreightRatesForm(forms.ModelForm):
             'freight_terms_in_pod', 'terminal', 'city', 'drop_off_included',
             'pick_up', 'pick_up_included',
             'special_rate_note', 'comments', 'from_forwarder', 'thc_3d_included',
-            'api_shared', 'commerce_hidden'
+            'api_shared', 'commerce_hidden', 'charges_over_rate'
         ]
         widgets = {
             'valid_from': forms.DateInput(attrs={'type': 'date'}),
@@ -31,6 +31,15 @@ class FreightRatesForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Обычный видимый чекбокс: модельное BooleanField(null=True) даёт
+        # дропдаун NullBooleanSelect — заменяем поле целиком.
+        self.fields['charges_over_rate'] = forms.BooleanField(
+            required=False,
+            label='Прибавлять сборы поверх ставки',
+            help_text='Для условий LIFO/FILO: прибавлять найденные локальные и доп. '
+                      'сборы к расчёту (для FIFO прибавляется всегда).',
+            initial=bool(self.instance.charges_over_rate) if self.instance and self.instance.pk else False,
+        )
         for field in self.fields.values():
             css = ('form-check-input' if isinstance(field.widget, forms.CheckboxInput)
                    else 'form-select' if isinstance(field.widget, forms.Select) else 'form-control')
@@ -40,7 +49,6 @@ class FreightRatesForm(forms.ModelForm):
         self.fields['terminal'].help_text = 'Необязательно. Выберите терминал POL или POD; если не указан, используются локальные сборы POL. Для подбора Ж/Д укажите терминал POD.'
         self.fields['from_forwarder'].help_text = 'Необязательно. Например: «от экспедитора» или имя компании — чтобы различать прямые и экспедиторские ставки на одном маршруте.'
         self.fields['pick_up'].help_text = 'Необязательно. Тариф pick-up (раздел «Pick-up»), относящийся к этой ставке — калькулятор применит его в экспорте.'
-
     def clean(self):
         cleaned_data = super().clean()
         cleaned_data['container_ownership'] = (cleaned_data.get('container_ownership') or '').strip().upper()
@@ -88,6 +96,11 @@ class LocalCostsForm(TariffForm):
     class Meta:
         model = LocalCosts
         fields = '__all__'
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if 'direction' in self.fields:
+            self.fields['direction'].blank_label = 'Оба'
 
     def clean(self):
         data = super().clean()
@@ -149,12 +162,17 @@ class LocalCostLineChargeForm(forms.ModelForm):
 
     class Meta:
         model = LocalCostLineCharge
-        fields = ['local_cost', 'charge_name', 'charge_amount', 'currency']
+        fields = ['local_cost', 'charge_name', 'charge_amount', 'currency', 'direction']
         widgets = {
             'charge_name': forms.TextInput(attrs={'class': 'form-control'}),
             'charge_amount': forms.NumberInput(attrs={'class': 'form-control'}),
             'currency': forms.Select(attrs={'class': 'form-select'}),
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if 'direction' in self.fields:
+            self.fields['direction'].blank_label = 'Оба'
 
 
 class ExchangeRateForm(forms.ModelForm):

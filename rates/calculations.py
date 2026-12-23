@@ -61,12 +61,17 @@ def calculate_freight(freight, calculation_date=None, include_thc_3d=None):
     terminal_port_id = freight.terminal.port_id if freight.terminal_id else freight.pol_id
     if terminal_port_id not in (freight.pol_id, freight.pod_id):
         warn('Выбранный терминал не относится к POL или POD; локальные сборы не включены.')
+    # Направление сборов: сторона POL — экспорт, сторона POD — импорт
+    # (пустое направление записи участвует в обоих).
+    charge_side = 'Экспорт' if terminal_port_id == freight.pol_id else 'Импорт'
     qs = LocalCosts.objects.filter(
         line_id=freight.shipping_line_id, port_id=terminal_port_id,
         container_size__size__iexact=freight.container_size.size,
         container_type__type__iexact=freight.container_type.type,
         container_ownership__iexact=freight.container_ownership,
         valid_from__lte=date, valid_to__gte=date,
+    ).filter(
+        Q(direction__isnull=True) | Q(direction='') | Q(direction=charge_side)
     ).select_related('currency_thc', 'currency_thc_3d_cat', 'agent', 'terminal').prefetch_related('line_charges__currency').order_by('pk')
     if terminal_port_id not in (freight.pol_id, freight.pod_id):
         qs = qs.none()
@@ -89,11 +94,16 @@ def calculate_freight(freight, calculation_date=None, include_thc_3d=None):
     pol = freight.freight_terms_in_pol.code.strip().upper()
     pod = freight.freight_terms_in_pod.code.strip().upper()
     fifo = pol == 'FI' and pod == 'FO'
-    if pol not in ('FI', 'LI') or pod not in ('FO', 'LO'):
+    recognized = pol in ('FI', 'LI') and pod in ('FO', 'LO')
+    if not recognized:
         warn('Условия фрахта не распознаны; THC и дополнительные сборы не включены.')
-    if fifo:
+    # FIFO — сборы прибавляются всегда; LIFO/FILO — только по флагу ставки
+    # («прибавлять сборы поверх ставки», спрашиваем при сохранении).
+    if fifo or (recognized and getattr(freight, 'charges_over_rate', None) is True):
         if not locals_:
-            warn('Не найдены подходящие локальные сборы для FIFO; THC и дополнительные сборы не включены.')
+            warn('Не найдены подходящие локальные сборы для FIFO; THC и дополнительные сборы не включены.'
+                 if fifo else
+                 'Не найдены подходящие локальные сборы; THC и дополнительные сборы не включены.')
         thc_candidates = []
         charges_by_name = defaultdict(list)
         for local in locals_:
@@ -104,6 +114,8 @@ def calculate_freight(freight, calculation_date=None, include_thc_3d=None):
             # Несколько сборов одного названия внутри одной записи суммируются до сравнения.
             grouped = defaultdict(list)
             for charge in local.line_charges.all():
+                if charge.direction not in (None, '', charge_side):
+                    continue  # Сборы другого направления не участвуют.
                 key = ' '.join(charge.charge_name.split()).casefold()
                 grouped[key].append(charge)
             for key, group in grouped.items():

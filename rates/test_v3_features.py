@@ -1002,33 +1002,29 @@ class CopyToAllTariffsTests(V3Base):
 
 
 class DirectoryDetailTests(V3Base):
-    """Поля и карточки линий, терминалов и станций (v3.6)."""
+    """Карточки линий, терминалов и станций (v45): контракт/раскредитация + хранение из нового раздела."""
 
     def test_line_fields_form_detail_and_links(self):
         response = self.client.get(reverse('rates:lines_create'))
         self.assertContains(response, 'Номер договора с линией')
-        self.assertContains(response, 'Demurrage/detention свободный период, сут')
-        self.assertContains(response, 'Стоимость в день сверх свободного периода')
+        # Старые dd-поля убраны: информация живёт в разделе «Хранение и demurrage».
+        self.assertNotContains(response, 'свободный период')
         response = self.client.post(reverse('rates:lines_create'), {
             'lines': 'Линия-Д', 'contract_number': 'D-42/26',
-            'dd_free_days_20': '7', 'dd_free_days_40': '10',
-            'dd_daily_cost_20': '150.50', 'dd_daily_cost_40': '175.00',
-            'dd_currency': self.usd.pk, 'comments': 'условия по договору',
+            'comments': 'условия по договору',
         })
         self.assertEqual(response.status_code, 302)
         line = ShippingLines.objects.get(lines='Линия-Д')
         self.assertEqual(line.contract_number, 'D-42/26')
-        self.assertEqual(line.dd_free_days_20, 7)
-        self.assertEqual(line.dd_free_days_40, 10)
-        self.assertEqual(line.dd_daily_cost_20, Decimal('150.50'))
-        self.assertEqual(line.dd_daily_cost_40, Decimal('175.00'))
-        self.assertEqual(line.dd_currency, self.usd)
         self.assertEqual(line.comments, 'условия по договору')
-        # Карточка с информацией.
+        self.assertFalse(hasattr(line, 'dd_free_days_20'))
+        # Карточка: контракт, комментарии и подтяжка demurrage из нового раздела.
         detail = self.client.get(reverse('rates:lines_detail', args=[line.pk]))
         self.assertContains(detail, 'D-42/26')
         self.assertContains(detail, 'Номер договора с линией')
         self.assertContains(detail, 'условия по договору')
+        self.assertContains(detail, 'Demurrage/detention')
+        self.assertContains(detail, 'Пока нет строк')
         # Кликабельность: в справочнике и в списке ставок.
         listing = self.client.get(reverse('rates:lines_list'))
         self.assertContains(listing, reverse('rates:lines_detail', args=[line.pk]))
@@ -1036,32 +1032,20 @@ class DirectoryDetailTests(V3Base):
         self.assertContains(freight, reverse('rates:lines_detail', args=[self.line.pk]))
 
     def test_terminal_fields_form_detail_and_links(self):
-        labels = ('Хранение свободный период импорт, сут',
-                  'Стоимость свыше свободного периода в сут импорт',
-                  'Хранение свободный период экспорт, сут',
-                  'Стоимость свыше свободного периода в сут экспорт')
         response = self.client.get(reverse('rates:terminals_create'))
-        for label in labels:
-            self.assertContains(response, label)
+        self.assertNotContains(response, 'Хранение свободный период')
+        self.assertNotContains(response, 'Валюта хранения')
         response = self.client.post(reverse('rates:terminals_create'), {
-            'port': self.port.pk, 'terminal': 'Т-Новый',
-            'storage_free_days_import_20': '3', 'storage_free_days_import_40': '5',
-            'storage_daily_cost_import_20': '10.50', 'storage_daily_cost_import_40': '12.50',
-            'storage_free_days_export_20': '7', 'storage_free_days_export_40': '10',
-            'storage_daily_cost_export_20': '12.00', 'storage_daily_cost_export_40': '15.00',
-            'storage_currency': self.usd.pk, 'comments': 'сезонные ставки',
+            'port': self.port.pk, 'terminal': 'Т-Новый', 'comments': 'сезонные ставки',
         })
         self.assertEqual(response.status_code, 302)
         terminal = Terminals.objects.get(terminal='Т-Новый')
-        self.assertEqual(terminal.storage_free_days_import_20, 3)
-        self.assertEqual(terminal.storage_free_days_import_40, 5)
-        self.assertEqual(terminal.storage_daily_cost_export_40, Decimal('15.00'))
-        self.assertEqual(terminal.storage_currency, self.usd)
         self.assertEqual(terminal.comments, 'сезонные ставки')
+        self.assertFalse(hasattr(terminal, 'storage_free_days_import_20'))
         detail = self.client.get(reverse('rates:terminals_detail', args=[terminal.pk]))
         self.assertContains(detail, 'Т-Новый')
-        self.assertContains(detail, 'Хранение свободный период импорт, сут')
-        self.assertContains(detail, 'Валюта хранения')
+        self.assertContains(detail, 'Из раздела')
+        self.assertContains(detail, 'Пока нет строк')
         listing = self.client.get(reverse('rates:terminals_list'))
         self.assertContains(listing, reverse('rates:terminals_detail', args=[terminal.pk]))
         # Терминал кликабелен и в локальных сборах (нужна хотя бы одна запись).
@@ -1076,29 +1060,23 @@ class DirectoryDetailTests(V3Base):
 
     def test_station_fields_form_detail_and_links(self):
         response = self.client.get(reverse('rates:railstations_create'))
-        self.assertContains(response, 'Хранение свободный период импорт, сут')
-        self.assertContains(response, 'Стоимость свыше свободного периода в сут экспорт')
+        self.assertNotContains(response, 'свободный период')
         response = self.client.post(reverse('rates:railstations_create'), {
             'city': self.city.pk, 'station': 'Ст-Новая',
-            'storage_free_days_import_20': '2', 'storage_free_days_import_40': '4',
-            'storage_daily_cost_import_20': '8.50', 'storage_daily_cost_import_40': '9.50',
-            'storage_free_days_export_20': '4', 'storage_free_days_export_40': '6',
-            'storage_daily_cost_export_20': '9.00', 'storage_daily_cost_export_40': '11.00',
-            'storage_currency': self.usd.pk, 'comments': 'станционные условия',
+            'comments': 'станционные условия',
             'raskreditaciya': '250.00', 'raskreditaciya_currency': self.usd.pk,
         })
         self.assertEqual(response.status_code, 302)
         station = RailStations.objects.get(station='Ст-Новая')
-        self.assertEqual(station.storage_free_days_import_20, 2)
-        self.assertEqual(station.storage_daily_cost_import_40, Decimal('9.50'))
-        self.assertEqual(station.storage_currency, self.usd)
         self.assertEqual(station.raskreditaciya, Decimal('250.00'))
         self.assertEqual(station.raskreditaciya_currency, self.usd)
         self.assertEqual(station.comments, 'станционные условия')
+        self.assertFalse(hasattr(station, 'storage_free_days_import_20'))
         detail = self.client.get(reverse('rates:railstations_detail', args=[station.pk]))
         self.assertContains(detail, 'Ст-Новая')
         self.assertContains(detail, 'Город')
         self.assertContains(detail, 'Раскредитация')
+        self.assertContains(detail, 'Пока нет строк')
         listing = self.client.get(reverse('rates:railstations_list'))
         self.assertContains(listing, reverse('rates:railstations_detail', args=[station.pk]))
 
@@ -1138,16 +1116,20 @@ class RailCommentsAndDirectoryUpgradeTests(V3Base):
         self.assertContains(response, 'Пропущено точных повторов: 1')
 
     def test_directory_new_fields_render(self):
+        # v45: dd/storage-поля убраны из справочников — остались договор,
+        # раскредитация и комментарии; хранение живёт в отдельном разделе.
         response = self.client.get(reverse('rates:lines_create'))
-        self.assertContains(response, 'Валюта demurrage/detention')
-        self.assertContains(response, "Demurrage/detention свободный период, сут, 20")
-        response = self.client.get(reverse('rates:terminals_create'))
-        self.assertContains(response, 'Валюта хранения')
+        self.assertContains(response, 'Номер договора с линией')
         self.assertContains(response, 'Комментарии')
+        self.assertNotContains(response, 'Валюта demurrage/detention')
+        self.assertNotContains(response, 'свободный период')
+        response = self.client.get(reverse('rates:terminals_create'))
+        self.assertContains(response, 'Комментарии')
+        self.assertNotContains(response, 'Валюта хранения')
         response = self.client.get(reverse('rates:railstations_create'))
         self.assertContains(response, 'Раскредитация')
         self.assertContains(response, 'Валюта раскредитации')
-        self.assertContains(response, "Хранение свободный период импорт, сут, 40")
+        self.assertNotContains(response, 'Хранение свободный период импорт')
 
 
 class BulkUiContractTests(V3Base):

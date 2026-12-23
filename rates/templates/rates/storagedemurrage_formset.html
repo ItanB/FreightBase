@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block title %}Добавить хранение и demurrage{% endblock %}
+{% block content %}
+<h1>Добавить интервалы хранения и demurrage</h1>
+<p class="text-muted">Укажите в строке ровно один объект (линию, терминал или станцию), направление,
+интервал в сутках и ставку. Для прогрессивной сетки добавьте несколько строк: например,
+0–10 сут, 10–20 сут и свыше 20 сут (поле «Интервал до» пусто — без верхней границы).</p>
+{% if form_error %}<div class="alert alert-danger">{{ form_error }}</div>{% endif %}
+<form method="post">{% csrf_token %}
+{{ formset.management_form }}
+{% if formset.non_form_errors %}<div class="alert alert-danger">{{ formset.non_form_errors }}</div>{% endif %}
+<div class="table-responsive"><table class="table align-middle">
+<thead class="table-dark"><tr><th>Морская линия</th><th>Терминал</th><th>Станция</th><th>Размер</th><th>Направление</th><th>Интервал от, сут</th><th>Интервал до, сут</th><th>Ставка за сутки</th><th>Валюта</th><th>Комментарий</th></tr></thead>
+<tbody id="rows">
+{% for form in formset %}
+<tr>{% for field in form.hidden_fields %}{{ field }}{% endfor %}{% for field in form.visible_fields %}<td>{% if forloop.first and form.non_field_errors %}<div class="text-danger small">{{ form.non_field_errors }}</div>{% endif %}{% if field.errors %}<div class="text-danger small">{{ field.errors }}</div>{% endif %}{{ field }}</td>{% endfor %}</tr>
+{% endfor %}
+</tbody></table></div>
+<button type="button" class="btn btn-outline-primary" id="add-row"><i class="fas fa-plus"></i> Добавить строку</button>
+<button type="submit" class="btn btn-success"><i class="fas fa-save"></i> Сохранить все</button>
+<a href="{% url 'rates:storagedemurrage_list' %}" class="btn btn-secondary">Отмена</a>
+</form>
+<template id="empty-row">{% with form=formset.empty_form %}<tr>{% for field in form.hidden_fields %}{{ field }}{% endfor %}{% for field in form.visible_fields %}<td>{% if forloop.first and form.non_field_errors %}<div class="text-danger small">{{ form.non_field_errors }}</div>{% endif %}{% if field.errors %}<div class="text-danger small">{{ field.errors }}</div>{% endif %}{{ field }}</td>{% endfor %}</tr>{% endwith %}</template>
+{% endblock %}
+{% block extra_js %}
+<script>
+(function () {
+  const total = document.getElementById('id_form-TOTAL_FORMS');
+  const rows = document.getElementById('rows');
+  const empty = document.getElementById('empty-row');
+  if (!total || !rows || !empty) return;
+  document.getElementById('add-row').addEventListener('click', function () {
+    const index = total.value;
+    total.value = String(parseInt(index, 10) + 1);
+    rows.insertAdjacentHTML('beforeend', empty.innerHTML.split('__prefix__').join(index));
+  });
+})();
+</script>
+{% endblock %}

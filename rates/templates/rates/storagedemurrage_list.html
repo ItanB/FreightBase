@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block title %}Хранение и demurrage{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <h1>Хранение и demurrage</h1>
+    {% if request.can_edit %}
+    <a href="{% url 'rates:storagedemurrage_add' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Добавить интервалы</a>
+    {% endif %}
+</div>
+<p class="text-muted">Прогрессивные ставки по суткам: несколько строк с интервалами образуют сетку
+(например: 0–10 сут — 20 $, 10–20 сут — 40 $, свыше 20 сут — 50 $). Тип определяется объектом:
+линия — demurrage/detention, терминал и станция — хранение. Пустое направление — оба направления.</p>
+<form method="get" class="row g-2 mb-4">
+    <div class="col-md-4"><input type="text" name="q" class="form-control" placeholder="Поиск: линия, терминал, станция..." value="{{ filter_params.q }}"></div>
+    <div class="col-md-2"><select name="direction" class="form-select" aria-label="Направление">
+        <option value="">Все направления</option>
+        <option value="Импорт" {% if filter_params.direction == 'Импорт' %}selected{% endif %}>Импорт</option>
+        <option value="Экспорт" {% if filter_params.direction == 'Экспорт' %}selected{% endif %}>Экспорт</option>
+    </select></div>
+    <div class="col-md-1"><button type="submit" class="btn btn-secondary w-100" aria-label="Фильтровать"><i class="fas fa-filter"></i></button></div>
+    <div class="col-md-1"><a href="{% url 'rates:storagedemurrage_list' %}" class="btn btn-outline-secondary w-100" aria-label="Сбросить"><i class="fas fa-times"></i></a></div>
+</form>
+<div class="table-responsive"><table class="table table-striped table-hover align-middle">
+<thead class="table-dark"><tr><th>ID</th><th>Тип</th><th>Объект</th><th>Размер</th><th>Направление</th><th>Интервал от, сут</th><th>Интервал до, сут</th><th>Ставка за сутки</th><th>Валюта</th><th>Комментарий</th>{% if request.can_edit %}<th>Действия</th>{% endif %}</tr></thead>
+<tbody>{% for entry in object_list %}
+<tr><td>{{ entry.pk }}</td><td>{{ entry.kind }}</td><td>{{ entry.target|default:'—' }}</td>
+<td>{{ entry.container_size|default:'все' }}</td><td>{{ entry.direction|default:'Оба' }}</td><td>{{ entry.days_from }}</td><td>{{ entry.days_to|default:'—' }}</td>
+<td>{{ entry.rate_per_day }}</td><td>{{ entry.currency.currency }}</td><td class="text-break">{{ entry.comments|default:'—' }}</td>
+{% if request.can_edit %}<td><div class="d-flex gap-1">
+  <a href="{% url 'rates:storagedemurrage_update' entry.pk %}" class="btn btn-sm btn-outline-primary" aria-label="Изменить"><i class="fas fa-edit"></i></a>
+  <a href="{% url 'rates:storagedemurrage_delete' entry.pk %}" class="btn btn-sm btn-outline-danger" aria-label="Удалить"><i class="fas fa-trash"></i></a>
+</div></td>{% endif %}</tr>
+{% empty %}<tr><td colspan="11" class="text-center">Нет записей</td>{% endfor %}</tbody></table></div>
+{% include 'rates/tariff_pagination.html' %}
+{% endblock %}
