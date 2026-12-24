@@ -13,8 +13,10 @@ from datetime import datetime
 
 from django.http import HttpResponse, HttpResponseNotAllowed, JsonResponse
 
-from .models import (AutoDelivery, ContainerRelease, FreightRates, RailTariffExport,
-                     RailTariffImport, VesselSchedule)
+from .models import (AutoDelivery, ContainerRelease, DropOff, ExchangeRate,
+                     FreightRates, LocalCostLineCharge, LocalCosts, PickUp,
+                     RailTariffExport, RailTariffImport, StorageDemurrage,
+                     VesselSchedule)
 
 CORS_ALLOW_METHODS = 'GET, OPTIONS'
 CORS_ALLOW_HEADERS = 'Authorization, Content-Type'
@@ -242,4 +244,174 @@ def api_auto_delivery(request):
             'container_type', 'currency'),
         _serialize_auto,
         ('valid_from__lte', 'valid_to__gte'),
+    )
+
+
+def _container_label(record):
+    """Метка контейнера как в списках сайта: «40/HC» (+ « / лизинг»)."""
+    label = '%s/%s' % (record.container_size.size, record.container_type.type)
+    if record.container_ownership:
+        label += ' / %s' % record.container_ownership
+    return label
+
+
+def _serialize_localcost(record):
+    charges = ['%s: %s %s' % (c.charge_name, c.charge_amount, c.currency.currency)
+               for c in record.line_charges.all()]
+    return {
+        'id': record.id,
+        'valid_from': record.valid_from.isoformat(),
+        'valid_to': record.valid_to.isoformat(),
+        'line': record.line.lines,
+        'agent': record.agent.agents if record.agent_id else None,
+        'port': record.port.sea_ports,
+        'terminal': record.terminal.terminal if record.terminal_id else None,
+        'container': _container_label(record),
+        'conversion': '%s%%' % record.conversion,
+        'thc': '%s %s' % (record.thc, record.currency_thc.currency),
+        'thc_3d': '%s %s' % (record.thc_3d_cat, record.currency_thc_3d_cat.currency),
+        'line_charges': '; '.join(charges) or None,
+        'direction': record.direction or None,
+    }
+
+
+def _serialize_dropoff(record):
+    cost = str(record.drop_off_cost)
+    if record.currency_id:
+        cost += ' ' + record.currency.currency
+    return {
+        'id': record.id,
+        'valid_from': record.valid_from.isoformat(),
+        'valid_to': record.valid_to.isoformat(),
+        'line': record.line.lines,
+        'city': record.city.name,
+        'container': _container_label(record),
+        'drop_off_cost': cost,
+    }
+
+
+def _serialize_pickup(record):
+    cost = str(record.pick_up_cost)
+    if record.currency_id:
+        cost += ' ' + record.currency.currency
+    return {
+        'id': record.id,
+        'valid_from': record.valid_from.isoformat(),
+        'valid_to': record.valid_to.isoformat(),
+        'line': record.line.lines,
+        'city': record.city.name,
+        'container': _container_label(record),
+        'pick_up_cost': cost,
+    }
+
+
+def _serialize_exchange(record):
+    return {
+        'id': record.id,
+        'effective_date': record.effective_date.isoformat(),
+        'from_currency': record.from_currency.currency,
+        'to_currency': record.to_currency.currency,
+        'rate': str(record.rate),
+    }
+
+
+def _serialize_linecharge(record):
+    local = record.local_cost
+    amount = str(record.charge_amount)
+    if record.currency_id:
+        amount += ' ' + record.currency.currency
+    return {
+        'id': record.id,
+        'valid_from': local.valid_from.isoformat(),
+        'valid_to': local.valid_to.isoformat(),
+        'local_cost': '#%s' % local.id,
+        'line': local.line.lines if local.line_id else None,
+        'agent': local.agent.agents if local.agent_id else None,
+        'port': local.port.sea_ports if local.port_id else None,
+        'terminal': local.terminal.terminal if local.terminal_id else None,
+        'container': _container_label(local),
+        'charge_name': record.charge_name,
+        'charge_amount': amount,
+        'direction': record.direction or None,
+    }
+
+
+def _serialize_storage(record):
+    target = record.target
+    return {
+        'id': record.id,
+        'kind': record.kind,
+        'target': str(target) if target else None,
+        'container_size': str(record.container_size) if record.container_size_id else None,
+        'direction': record.direction or None,
+        'days_from': record.days_from,
+        'days_to': record.days_to,
+        'rate_per_day': str(record.rate_per_day),
+        'currency': record.currency.currency if record.currency_id else None,
+        'comments': record.comments,
+    }
+
+
+def api_localcosts(request):
+    """Локальные сборы — раздел без флага «глаз»: отдаётся целиком."""
+    return _serve(
+        request,
+        lambda: LocalCosts.objects.select_related(
+            'port', 'terminal', 'line', 'agent', 'container_size', 'container_type',
+            'currency_thc', 'currency_thc_3d_cat').prefetch_related('line_charges__currency'),
+        _serialize_localcost,
+        ('valid_from__lte', 'valid_to__gte'),
+    )
+
+
+def api_dropoff(request):
+    return _serve(
+        request,
+        lambda: DropOff.objects.select_related(
+            'line', 'city', 'container_size', 'container_type', 'currency'),
+        _serialize_dropoff,
+        ('valid_from__lte', 'valid_to__gte'),
+    )
+
+
+def api_pickup(request):
+    return _serve(
+        request,
+        lambda: PickUp.objects.select_related(
+            'line', 'city', 'container_size', 'container_type', 'currency'),
+        _serialize_pickup,
+        ('valid_from__lte', 'valid_to__gte'),
+    )
+
+
+def api_exchange_rates(request):
+    """Курсы валют: ?on= — курсы на дату (effective_date <= on)."""
+    return _serve(
+        request,
+        lambda: ExchangeRate.objects.select_related('from_currency', 'to_currency'),
+        _serialize_exchange,
+        ('effective_date__lte',),
+    )
+
+
+def api_linecharges(request):
+    return _serve(
+        request,
+        lambda: LocalCostLineCharge.objects.select_related(
+            'local_cost', 'local_cost__line', 'local_cost__agent', 'local_cost__port',
+            'local_cost__terminal', 'local_cost__container_size',
+            'local_cost__container_type', 'currency'),
+        _serialize_linecharge,
+        ('local_cost__valid_from__lte', 'local_cost__valid_to__gte'),
+    )
+
+
+def api_storage(request):
+    """Хранение и demurrage — без дат и без флага «глаз»: отдаётся целиком."""
+    return _serve(
+        request,
+        lambda: StorageDemurrage.objects.select_related(
+            'line', 'terminal', 'station', 'container_size', 'currency'),
+        _serialize_storage,
+        None,
     )

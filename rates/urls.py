@@ -2,8 +2,10 @@ from django.contrib.auth.views import LoginView, LogoutView
 from django.urls import path
 
 from . import models
-from .api import (api_auto_delivery, api_containers, api_rates, api_rail_export,
-                  api_rail_import, api_schedules)
+from .api import (api_auto_delivery, api_containers, api_dropoff,
+                  api_exchange_rates, api_linecharges, api_localcosts, api_pickup,
+                  api_rates, api_rail_export, api_rail_import, api_schedules,
+                  api_storage)
 from .bulk import tariff_bulk
 from .excel_export import excel_export
 from .views import (
@@ -61,6 +63,12 @@ urlpatterns = [
     path('api/rail/export/', api_rail_export, name='api_rail_export'),
     path('api/containers/', api_containers, name='api_containers'),
     path('api/auto-delivery/', api_auto_delivery, name='api_auto_delivery'),
+    path('api/localcosts/', api_localcosts, name='api_localcosts'),
+    path('api/dropoff/', api_dropoff, name='api_dropoff'),
+    path('api/pickup/', api_pickup, name='api_pickup'),
+    path('api/exchange-rates/', api_exchange_rates, name='api_exchange_rates'),
+    path('api/linecharges/', api_linecharges, name='api_linecharges'),
+    path('api/storage/', api_storage, name='api_storage'),
     path('freight/localcosts_list', LocalCostsListView.as_view(), name='localcosts_list'),
     path('freight/localcosts/create/', LocalCostsCreateView.as_view(), name='localcosts_create'),
     path('freight/localcosts/<int:pk>/', RateDetailView.as_view(

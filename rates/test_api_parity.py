@@ -1,0 +1,226 @@
+"""Внешний read-only API: разделы без флага «глаз» (v46).
+
+Полный паритет с ролью commerce: локальные сборы, drop-off, pick-up, курсы
+валют, доп. сборы и «Хранение и demurrage» отдаются целиком — без фильтра
+api_shared (у этих моделей флага нет), ровно как их видит commerce на сайте.
+"""
+import os
+from datetime import date
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.test import TestCase
+from django.urls import reverse
+
+from .models import (Agents, Cities, ContainerSizesTypes, Currencies, DropOff,
+                     ExchangeRate, LocalCostLineCharge, LocalCosts, PickUp,
+                     Ports, ShippingLines, StorageDemurrage, Terminals)
+
+TOKEN = 'ab' * 32
+ORIGIN = 'https://partner.example'
+
+NEW_ENDPOINTS = (
+    'rates:api_localcosts', 'rates:api_dropoff', 'rates:api_pickup',
+    'rates:api_exchange_rates', 'rates:api_linecharges', 'rates:api_storage',
+)
+
+
+class ApiParityBase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.usd = Currencies.objects.create(currency='USD')
+        cls.eur = Currencies.objects.create(currency='EUR')
+        cls.line = ShippingLines.objects.create(lines='Линия API')
+        cls.agent = Agents.objects.create(line=cls.line, agents='Агент API')
+        cls.port = Ports.objects.create(country='Россия', sea_ports='Порт API')
+        cls.terminal = Terminals.objects.create(port=cls.port, terminal='Терминал API')
+        cls.city = Cities.objects.create(name='Город API')
+        cls.ct40 = ContainerSizesTypes.objects.create(size='40', type='HC')
+
+        cls.local = LocalCosts.objects.create(
+            port=cls.port, terminal=cls.terminal, line=cls.line, agent=cls.agent,
+            container_size=cls.ct40, container_type=cls.ct40,
+            container_ownership='', conversion=Decimal('1.50'),
+            thc=Decimal('100.00'), currency_thc=cls.usd,
+            thc_3d_cat=Decimal('0.00'), currency_thc_3d_cat=cls.usd,
+            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31),
+            direction='Импорт')
+        cls.charge = LocalCostLineCharge.objects.create(
+            local_cost=cls.local, charge_name='Seal fee',
+            charge_amount=Decimal('25.00'), currency=cls.usd,
+            direction='Импорт')
+
+        cls.drop = DropOff.objects.create(
+            line=cls.line, city=cls.city, container_size=cls.ct40,
+            container_type=cls.ct40, container_ownership='',
+            drop_off_cost=Decimal('150.00'), currency=cls.usd,
+            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31))
+        cls.pick = PickUp.objects.create(
+            line=cls.line, city=cls.city, container_size=cls.ct40,
+            container_type=cls.ct40, container_ownership='',
+            pick_up_cost=Decimal('120.00'), currency=cls.usd,
+            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31))
+
+        cls.rate_old = ExchangeRate.objects.create(
+            from_currency=cls.usd, to_currency=cls.eur,
+            effective_date=date(2025, 6, 1), rate=Decimal('0.9200'))
+        cls.rate_new = ExchangeRate.objects.create(
+            from_currency=cls.usd, to_currency=cls.eur,
+            effective_date=date(2026, 6, 1), rate=Decimal('0.8800'))
+
+        cls.storage_line = StorageDemurrage.objects.create(
+            line=cls.line, direction='Экспорт', days_from=0, days_to=10,
+            rate_per_day=Decimal('20.00'), currency=cls.usd,
+            container_size=cls.ct40, comments='Интервал линии')
+        cls.storage_term = StorageDemurrage.objects.create(
+            terminal=cls.terminal, days_from=10,
+            rate_per_day=Decimal('15.00'), currency=cls.usd,
+            comments='Интервал терминала')
+
+    def api(self, url_name, token=TOKEN, header_token=None, origin=ORIGIN, **params):
+        """token — что на сервере (FREIGHT_API_TOKEN), header_token — что шлём в заголовке."""
+        env = {'FREIGHT_API_TOKEN': token or '', 'FREIGHT_API_ORIGINS': ORIGIN}
+        kwargs = {}
+        if origin:
+            kwargs['HTTP_ORIGIN'] = origin
+        if header_token is None:
+            header_token = token
+        if header_token:
+            kwargs['HTTP_AUTHORIZATION'] = 'Bearer ' + header_token
+        with patch.dict(os.environ, env):
+            return self.client.get(reverse(url_name), params, **kwargs)
+
+
+class ApiTokenAndMethodTests(ApiParityBase):
+    def test_endpoints_without_token_are_off(self):
+        for name in NEW_ENDPOINTS:
+            with self.subTest(endpoint=name):
+                response = self.api(name, token='')
+                self.assertEqual(response.status_code, 404)
+
+    def test_endpoints_reject_wrong_token(self):
+        for name in NEW_ENDPOINTS:
+            with self.subTest(endpoint=name):
+                response = self.api(name, header_token='ff' * 32)
+                self.assertEqual(response.status_code, 401)
+
+    def test_endpoints_accept_only_get(self):
+        with patch.dict(os.environ, {'FREIGHT_API_TOKEN': TOKEN}):
+            response = self.client.post(reverse('rates:api_storage'))
+        self.assertEqual(response.status_code, 405)
+
+
+class ApiParityContentTests(ApiParityBase):
+    def test_new_sections_return_all_rows(self):
+        """Разделы без «глаза» отдаются целиком — как их видит commerce."""
+        expected = {
+            'rates:api_localcosts': (1, {'id': self.local.id,
+                                         'container': '40/HC',
+                                         'direction': 'Импорт',
+                                         'thc': '100.00 USD',
+                                         'conversion': '1.50%',
+                                         'line_charges': 'Seal fee: 25.00 USD'}),
+            'rates:api_dropoff': (1, {'id': self.drop.id,
+                                      'line': 'Линия API',
+                                      'city': 'Город API',
+                                      'container': '40/HC',
+                                      'drop_off_cost': '150.00 USD'}),
+            'rates:api_pickup': (1, {'id': self.pick.id,
+                                     'pick_up_cost': '120.00 USD'}),
+            'rates:api_exchange_rates': (2, {'from_currency': 'USD',
+                                             'to_currency': 'EUR'}),
+            'rates:api_linecharges': (1, {'id': self.charge.id,
+                                          'local_cost': '#%s' % self.local.id,
+                                          'charge_name': 'Seal fee',
+                                          'charge_amount': '25.00 USD',
+                                          'direction': 'Импорт'}),
+            'rates:api_storage': (2, {'kind': 'Demurrage/detention',
+                                      'target': 'Линия API',
+                                      'container_size': '40 / HC',
+                                      'direction': 'Экспорт',
+                                      'rate_per_day': '20.00',
+                                      'currency': 'USD'}),
+        }
+        for name, (count, fields) in expected.items():
+            with self.subTest(endpoint=name):
+                response = self.api(name)
+                self.assertEqual(response.status_code, 200)
+                payload = response.json()
+                self.assertEqual(payload['count'], count)
+                self.assertEqual(len(payload['rates']), count)
+                record = payload['rates'][0]
+                for key, value in fields.items():
+                    self.assertEqual(record.get(key), value, key)
+
+    def test_storage_second_row_and_station_shape(self):
+        payload = self.api('rates:api_storage').json()
+        by_id = {r['id']: r for r in payload['rates']}
+        term = by_id[self.storage_term.id]
+        self.assertEqual(term['kind'], 'Хранение')
+        # Terminals.__str__ = 'Терминал (Порт)' — так же, как в списке на сайте.
+        self.assertEqual(term['target'], 'Терминал API (Порт API)')
+        self.assertIsNone(term['container_size'])
+        self.assertIsNone(term['direction'])
+        self.assertIsNone(term['days_to'])
+        self.assertEqual(term['comments'], 'Интервал терминала')
+
+    def test_linecharge_direction_empty_is_null(self):
+        self.charge.direction = ''
+        self.charge.save(update_fields=['direction'])
+        record = self.api('rates:api_linecharges').json()['rates'][0]
+        self.assertIsNone(record['direction'])
+
+
+class ApiDateFilterTests(ApiParityBase):
+    def test_localcosts_on_date_filters_range(self):
+        LocalCosts.objects.create(
+            port=self.port, terminal=self.terminal, line=self.line,
+            agent=self.agent, container_size=self.ct40,
+            container_type=self.ct40, container_ownership='',
+            conversion=Decimal('2.00'), thc=Decimal('90.00'),
+            currency_thc=self.usd, thc_3d_cat=Decimal('0.00'),
+            currency_thc_3d_cat=self.usd,
+            valid_from=date(2027, 1, 1), valid_to=date(2027, 12, 31),
+            direction='')
+        payload = self.api('rates:api_localcosts', on='2026-06-01').json()
+        self.assertEqual(payload['count'], 1)
+        self.assertEqual(payload['rates'][0]['id'], self.local.id)
+        payload = self.api('rates:api_localcosts', on='2027-06-01').json()
+        self.assertEqual(payload['count'], 1)
+        self.assertEqual(payload['rates'][0]['valid_from'], '2027-01-01')
+
+    def test_exchange_rates_on_date_keeps_rates_up_to_date(self):
+        payload = self.api('rates:api_exchange_rates', on='2026-01-01').json()
+        self.assertEqual(payload['count'], 1)
+        self.assertEqual(Decimal(payload['rates'][0]['rate']), Decimal('0.92'))
+        payload = self.api('rates:api_exchange_rates').json()
+        self.assertEqual(payload['count'], 2)
+
+    def test_storage_ignores_on_parameter(self):
+        """У хранения дат нет: ?on= не фильтрует и не ломает ответ."""
+        payload = self.api('rates:api_storage', on='2020-01-01').json()
+        self.assertEqual(payload['count'], 2)
+
+    def test_invalid_date_is_400(self):
+        response = self.api('rates:api_localcosts', on='01.06.2026')
+        self.assertEqual(response.status_code, 400)
+
+
+class ApiCorsTests(ApiParityBase):
+    def test_allowed_origin_gets_cors_header(self):
+        response = self.api('rates:api_storage')
+        self.assertEqual(response['Access-Control-Allow-Origin'], ORIGIN)
+        self.assertEqual(response['Access-Control-Allow-Methods'], 'GET, OPTIONS')
+
+    def test_unknown_origin_gets_no_cors_header(self):
+        response = self.api('rates:api_storage', origin='https://evil.example')
+        self.assertNotIn('Access-Control-Allow-Origin', response)
+
+    def test_preflight_options(self):
+        with patch.dict(os.environ, {'FREIGHT_API_TOKEN': TOKEN,
+                                     'FREIGHT_API_ORIGINS': ORIGIN}):
+            response = self.client.options(reverse('rates:api_storage'),
+                                           HTTP_ORIGIN=ORIGIN,
+                                           HTTP_ACCESS_CONTROL_REQUEST_METHOD='GET')
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response['Access-Control-Allow-Origin'], ORIGIN)
