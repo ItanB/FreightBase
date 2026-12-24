@@ -1,0 +1,470 @@
+--- a/rates/route_calculator.py
++++ b/rates/route_calculator.py
+@@ -145,7 +145,9 @@
+     return False
+ 
+ 
+-def build_routes(search, options=None, exclude_hidden=False):
++def build_routes(search, options=None, exclude_hidden=False, api_shared_only=False):
++    """api_shared_only=True — глаз внешнего API: только записи с флагом «В API»
++    (для партнёрского калькулятора); сайт этот флаг не использует."""
+     pol, pod, city, on_date = search.get('pol'), search.get('pod'), search.get('city'), search['date']
+     origin_city = search.get('origin_city')
+     origin_address = (search.get('origin_address') or '').strip()
+@@ -176,6 +178,8 @@
+         freight_qs = freight_qs.filter(Q(special_rate_note__isnull=True) | Q(special_rate_note=''))
+     if exclude_hidden:
+         freight_qs = freight_qs.exclude(commerce_hidden=True)
++    if api_shared_only:
++        freight_qs = freight_qs.filter(api_shared=True)
+     rail_qs = None
+     if mode == 'city':
+         rail_qs = RailTariffImport.objects.filter(
+@@ -196,6 +200,8 @@
+         rail_qs = rail_qs.filter(container_size__size__iexact=container.size, container_type__type__iexact=container.type)
+     if rail_qs is not None and exclude_hidden:
+         rail_qs = rail_qs.exclude(commerce_hidden=True)
++    if rail_qs is not None and api_shared_only:
++        rail_qs = rail_qs.filter(api_shared=True)
+     departures = VesselSchedule.objects.filter(etd__gte=on_date)
+     if pol:
+         departures = departures.filter(pol=pol)
+@@ -203,6 +209,8 @@
+         departures = departures.filter(pod=pod)
+     if exclude_hidden:
+         departures = departures.exclude(commerce_hidden=True)
++    if api_shared_only:
++        departures = departures.filter(api_shared=True)
+     schedules = {}
+     for departure in departures:
+         schedules.setdefault((departure.line_id, departure.pod_id), []).append(departure)
+@@ -260,6 +268,8 @@
+                 )
+                 if exclude_hidden:
+                     release_qs = release_qs.exclude(commerce_hidden=True)
++                if api_shared_only:
++                    release_qs = release_qs.filter(api_shared=True)
+                 releases = list(release_qs.select_related('currency', 'owner', 'issue_port', 'issue_city', 'return_port', 'return_city'))
+             if not releases:
+                 soc_issue = 'not_found'
+@@ -314,12 +324,15 @@
+         # Записи авто-доставки до финального адреса: выбор — по точке прибытия в строке.
+         final_records = []
+         if final_address:
+-            final_records = list(AutoDelivery.objects.filter(
++            final_qs = AutoDelivery.objects.filter(
+                 unloading_place=final_address,
+                 container_size=freight.container_size,
+                 container_type=freight.container_type,
+                 valid_from__lte=on_date, valid_to__gte=on_date,
+-            ).exclude(delivery_cost__isnull=True).exclude(
++            )
++            if api_shared_only:
++                final_qs = final_qs.filter(api_shared=True)
++            final_records = list(final_qs.exclude(delivery_cost__isnull=True).exclude(
+                 currency__isnull=True).select_related(
+                 'currency', 'loading_port', 'loading_city', 'loading_station'))
+ 
+--- a/rates/api.py
++++ b/rates/api.py
+@@ -12,13 +12,16 @@
+ from datetime import datetime
+ 
+ from django.http import HttpResponse, HttpResponseNotAllowed, JsonResponse
++from django.utils import timezone
++from django.views.decorators.csrf import csrf_exempt
+ 
+-from .models import (AutoDelivery, ContainerRelease, DropOff, ExchangeRate,
+-                     FreightRates, LocalCostLineCharge, LocalCosts, PickUp,
+-                     RailStations, RailTariffExport, RailTariffImport,
+-                     ShippingLines, StorageDemurrage, Terminals, VesselSchedule)
++from .models import (AutoDelivery, Cities, ContainerRelease, ContainerSizesTypes,
++                     DropOff, ExchangeRate, FreightRates, LocalCostLineCharge,
++                     LocalCosts, PickUp, Ports, RailStations, RailTariffExport,
++                     RailTariffImport, ShippingLines, StorageDemurrage,
++                     Terminals, VesselSchedule)
+ 
+-CORS_ALLOW_METHODS = 'GET, OPTIONS'
++CORS_ALLOW_METHODS = 'GET, POST, OPTIONS'
+ CORS_ALLOW_HEADERS = 'Authorization, Content-Type'
+ 
+ 
+@@ -503,6 +506,179 @@
+     return _serialize_freight(rate, brief=True)
+ 
+ 
++def _calculator_options(on_date):
++    """Варианты полей формы калькулятора — в глазу API (только «В API»)."""
++    places_qs = AutoDelivery.objects.exclude(unloading_place='').filter(
++        valid_from__lte=on_date, valid_to__gte=on_date, api_shared=True,
++    )
++    places = list(places_qs.values_list('unloading_place', flat=True)
++                  .distinct().order_by('unloading_place'))
++    return {
++        'date': on_date.isoformat(),
++        'ports': [{'id': port.pk, 'label': str(port)}
++                  for port in Ports.objects.order_by('sea_ports', 'country')],
++        'cities': [{'id': city.pk, 'label': str(city)}
++                   for city in Cities.objects.order_by('name')],
++        'containers': [{'id': c.pk, 'label': str(c)} for c in
++                       ContainerSizesTypes.objects.exclude(type__iexact='COC')
++                       .exclude(type__iexact='SOC').order_by('size', 'type', 'pk')],
++        'final_address': places,
++    }
++
++
++def _calc_row_json(row, on_date):
++    """Строка калькулятора — ячейки один в один с таблицей на сайте."""
++    freight = row['freight']
++    opts = row['opts']
++    rail = row['rail']
++    auto_final = row['auto_final']
++    pick = row['pick']
++    soc = row['soc']
++    return {
++        'key': row['key'],
++        'mode': row['mode'],
++        'is_best': bool(row['is_best']),
++        'warnings': list(row['warnings']),
++        'freight': {
++            'id': freight.pk,
++            'pol': freight.pol.sea_ports,
++            'pod': freight.pod.sea_ports,
++            'ownership': freight.container_ownership or '',
++            'line': freight.shipping_line.lines,
++            'container': f'{freight.container_size.size}/{freight.container_type.type}'
++                         + (f'/{freight.container_ownership}' if freight.container_ownership else ''),
++            'currency': freight.currency.currency,
++            'total': f"{row['calculation']['total']:.2f}",
++            'special_rate_note': freight.special_rate_note or '',
++            'drop_off_included': bool(freight.drop_off_included),
++        },
++        'city': row['city'].name if row['city'] else None,
++        'final_address': row['final_address'] or None,
++        'arrival': row['arrival'].terminal if row['arrival'] else None,
++        'sailings': [{
++            'etd': sailing.etd.strftime('%d.%m.%Y'),
++            'vessel': sailing.vessel or '',
++            'space': sailing.get_space_available_display(),
++            'space_value': sailing.space_available,
++            'containers': sailing.get_containers_available_display(),
++            'containers_value': sailing.containers_available,
++            'cut_off': sailing.cut_off.strftime('%d.%m.%Y'),
++            'cut_off_passed': bool(sailing.cut_off < on_date),
++        } for sailing in row['sailings']],
++        'rail': None if rail is None else {
++            'id': rail.pk,
++            'rate': str(rail.rate),
++            'currency': rail.rate_currency.currency,
++            'operator': rail.operator.name,
++            'station': rail.station.station,
++            'weight': rail.get_weight_choice_display(),
++            'security_cost': ('' if rail.security_cost is None else str(rail.security_cost)),
++            'security_currency': (rail.security_currency.currency
++                                  if rail.security_currency_id else ''),
++            'is_export': bool(row['rail_is_export']),
++        },
++        'opts': {
++            'drop': bool(opts['drop']),
++            'security': bool(opts['security']),
++            'auto': opts['auto'],
++            'auto_currency': opts['auto_currency'],
++            'manual': bool(opts.get('manual')),
++            'auto_port': bool(opts.get('auto_port')),
++            'errors': list(opts['errors']),
++        },
++        'auto_final': None if auto_final is None else {
++            'delivery_cost': str(auto_final.delivery_cost),
++            'currency': auto_final.currency.currency,
++            'loading': str(auto_final.loading_port or auto_final.loading_city
++                           or auto_final.loading_station or ''),
++        },
++        'pick': None if pick is None else {
++            'cost': str(pick.pick_up_cost),
++            'currency': pick.currency.currency,
++            'city': pick.city.name,
++        },
++        'soc': None if soc is None else {
++            'amount': str(soc['amount']),
++            'currency': soc['currency'].currency,
++            'release': (f"{soc['release'].owner} · "
++                        f"{soc['release'].issue_port or soc['release'].issue_city} → "
++                        f"{soc['release'].return_port or soc['release'].return_city}"),
++        },
++        'total_usd': None if row['total_usd'] is None else f"{row['total_usd']:.2f}",
++        'total_rub': None if row['total_rub'] is None else f"{row['total_rub']:.2f}",
++    }
++
++
++@csrf_exempt
++def api_calculator(request):
++    """Калькулятор маршрутов: та же форма и расчёт, что на сайте (v50).
++
++    GET — поиск (поля в querystring, как GET-форма сайта), POST — пересчёт
++    по строкам (ключи drop_/security_/auto_/manual_/autoport_ в теле, как у
++    POST-формы сайта) и выгрузка action=export. Работает только на записях
++    с api_shared=True — глаз внешнего API.
++    """
++    if request.method == 'OPTIONS':
++        return _with_cors(request, HttpResponse(status=204))
++    if request.method not in ('GET', 'POST'):
++        return _with_cors(request, HttpResponseNotAllowed(['GET', 'POST', 'OPTIONS']))
++    state = _token_state(request)
++    if state is None:
++        return _json(request, 404, {'detail': 'API access is not configured.'})
++    if not state:
++        response = _json(request, 401, {'detail': 'Invalid or missing bearer token.'})
++        response['WWW-Authenticate'] = 'Bearer realm="rates-api"'
++        return response
++
++    from .route_calculator import RouteSearchForm, build_routes
++
++    raw = request.POST if request.method == 'POST' else request.GET
++    data = {key: values[-1] for key, values in raw.lists()
++            if key not in ('options', 'action')}
++    want_options = request.method == 'GET' and raw.get('options') == '1'
++    searched = any(data.get(key) for key in ('pol', 'pod', 'city', 'origin_city'))
++    date_value = data.get('date') or ''
++    try:
++        on_date = (datetime.strptime(date_value, '%Y-%m-%d').date()
++                   if date_value else timezone.localdate())
++    except ValueError:
++        on_date = timezone.localdate()
++
++    form = RouteSearchForm(data if searched else None, exclude_hidden=False)
++    rows_json, truncated, errors = None, False, None
++    if searched and form.is_valid():
++        rows, truncated = build_routes(
++            form.cleaned_data,
++            request.POST if request.method == 'POST' else None,
++            exclude_hidden=False, api_shared_only=True)
++        on_date = form.cleaned_data['date']
++        if request.method == 'POST' and raw.get('action') == 'export':
++            if any(row['opts']['errors'] for row in rows):
++                return _json(request, 400, {
++                    'detail': 'Исправьте ошибки стоимости авто перед выгрузкой.'})
++            if truncated:
++                return _json(request, 400, {
++                    'detail': 'Уточните маршрут: количество вариантов превышает '
++                              'допустимый предел для экспорта.'})
++            from .views import route_calculator_excel
++            return _with_cors(request, route_calculator_excel(form.cleaned_data, rows))
++        rows_json = [_calc_row_json(row, on_date) for row in rows]
++    elif searched:
++        errors = {name: [str(message) for message in messages]
++                  for name, messages in form.errors.items()}
++
++    payload = {
++        'count': len(rows_json) if rows_json is not None else 0,
++        'truncated': truncated,
++        'rows': rows_json,
++    }
++    if errors is not None:
++        payload['errors'] = errors
++    if want_options or not searched:
++        payload['options'] = _calculator_options(on_date)
++    return _json(request, 400 if errors is not None else 200, payload)
++
++
+ def api_freight_detail(request, pk):
+     """Карточка ставки: полный расчёт «В ставку входит» и THC 3-й категории (v49)."""
+     def loader():
+--- a/rates/urls.py
++++ b/rates/urls.py
+@@ -2,11 +2,12 @@
+ from django.urls import path
+ 
+ from . import models
+-from .api import (api_auto_delivery, api_containers, api_dropoff,
+-                  api_exchange_rates, api_freight_detail, api_line_detail,
+-                  api_linecharges, api_localcosts, api_pickup, api_rates,
+-                  api_rail_export, api_rail_import, api_schedules,
+-                  api_station_detail, api_storage, api_terminal_detail)
++from .api import (api_auto_delivery, api_calculator, api_containers,
++                  api_dropoff, api_exchange_rates, api_freight_detail,
++                  api_line_detail, api_linecharges, api_localcosts,
++                  api_pickup, api_rates, api_rail_export, api_rail_import,
++                  api_schedules, api_station_detail, api_storage,
++                  api_terminal_detail)
+ from .bulk import tariff_bulk
+ from .excel_export import excel_export
+ from .views import (
+@@ -60,6 +61,7 @@
+     path('toggle/<kind>/<int:pk>/<flag>/', record_toggle, name='record_toggle'),
+     path('api/rates/', api_rates, name='api_rates'),
+     path('api/rates/<int:pk>/', api_freight_detail, name='api_freight_detail'),
++    path('api/calculator/', api_calculator, name='api_calculator'),
+     path('api/schedules/', api_schedules, name='api_schedules'),
+     path('api/rail/import/', api_rail_import, name='api_rail_import'),
+     path('api/rail/export/', api_rail_export, name='api_rail_export'),
+--- a/rates/test_api_parity.py
++++ b/rates/test_api_parity.py
+@@ -15,7 +15,7 @@
+ from .models import (Agents, Cities, ContainerSizesTypes, Currencies, DropOff,
+                      ExchangeRate, FreightRates, FreightTerm,
+                      LocalCostLineCharge, LocalCosts, PickUp, Ports, RailStations,
+-                     ShippingLines, StorageDemurrage, Terminals)
++                     ShippingLines, StorageDemurrage, Terminals, VesselSchedule)
+ 
+ TOKEN = 'ab' * 32
+ ORIGIN = 'https://partner.example'
+@@ -219,7 +219,7 @@
+     def test_allowed_origin_gets_cors_header(self):
+         response = self.api('rates:api_storage')
+         self.assertEqual(response['Access-Control-Allow-Origin'], ORIGIN)
+-        self.assertEqual(response['Access-Control-Allow-Methods'], 'GET, OPTIONS')
++        self.assertEqual(response['Access-Control-Allow-Methods'], 'GET, POST, OPTIONS')
+ 
+     def test_unknown_origin_gets_no_cors_header(self):
+         response = self.api('rates:api_storage', origin='https://evil.example')
+@@ -390,3 +390,150 @@
+     def test_hidden_rate_not_in_api(self):
+         self.make_rate(api_shared=False)
+         self.assertEqual(self.api('rates:api_rates').json()['count'], 0)
++
++
++class ApiCalculatorTests(ApiParityBase):
++    """Калькулятор маршрутов в API: форма, поиск, пересчёт, Excel (v50)."""
++
++    @classmethod
++    def setUpTestData(cls):
++        super().setUpTestData()
++        # Итоги в USD и RUB требуют обеих валют и курса между ними.
++        cls.rub = Currencies.objects.create(currency='RUB')
++        cls.usd_rub = ExchangeRate.objects.create(
++            from_currency=cls.usd, to_currency=cls.rub,
++            effective_date=date(2025, 1, 1), rate=Decimal('90.0000'))
++
++    SEARCH = {'date': '2026-06-01'}
++
++    def make_freight(self, **overrides):
++        fi, _ = FreightTerm.objects.get_or_create(code='FI',
++                                                   defaults={'description': ''})
++        lo, _ = FreightTerm.objects.get_or_create(code='LO',
++                                                   defaults={'description': ''})
++        data = dict(
++            shipping_line=self.line, container_size=self.ct40,
++            container_type=self.ct40, container_ownership='',
++            freight_rate=Decimal('1000.00'), currency=self.usd,
++            pol=self.port, pod=self.port,
++            freight_terms_in_pol=fi, freight_terms_in_pod=lo,
++            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31),
++            api_shared=True,
++        )
++        data.update(overrides)
++        return FreightRates.objects.create(**data)
++
++    def post(self, data, token=TOKEN, origin=ORIGIN):
++        env = {'FREIGHT_API_TOKEN': token or '', 'FREIGHT_API_ORIGINS': origin}
++        kwargs = {}
++        if origin:
++            kwargs['HTTP_ORIGIN'] = origin
++        if token:
++            kwargs['HTTP_AUTHORIZATION'] = 'Bearer ' + token
++        with patch.dict(os.environ, env):
++            return self.client.post(reverse('rates:api_calculator'), data, **kwargs)
++
++    def sea_params(self):
++        return {'pol': str(self.port.pk), 'pod': str(self.port.pk),
++                'date': self.SEARCH['date']}
++
++    def test_options_without_search(self):
++        response = self.api('rates:api_calculator')
++        self.assertEqual(response.status_code, 200)
++        data = response.json()
++        self.assertIsNone(data['rows'])
++        options = data['options']
++        self.assertEqual([p['label'] for p in options['ports']],
++                         ['Порт API (Россия)'])
++        self.assertEqual([c['label'] for c in options['cities']], ['Город API'])
++        self.assertEqual([c['label'] for c in options['containers']], ['40 / HC'])
++        self.assertEqual(options['final_address'], [])
++
++    def test_sea_search_rows_like_site(self):
++        rate = self.make_freight()
++        response = self.api('rates:api_calculator', **self.sea_params())
++        self.assertEqual(response.status_code, 200)
++        data = response.json()
++        self.assertEqual(data['count'], 1)
++        self.assertFalse(data['truncated'])
++        row = data['rows'][0]
++        self.assertEqual(row['mode'], 'sea')
++        self.assertEqual(row['freight']['id'], rate.pk)
++        self.assertEqual(row['freight']['total'], '1000.00')
++        self.assertEqual(row['freight']['container'], '40/HC')
++        # Морская часть без предупреждений — полный итог, лучшая цена.
++        self.assertEqual(row['warnings'], [])
++        self.assertTrue(row['is_best'])
++        self.assertEqual(row['total_usd'], '1000.00')
++        self.assertEqual(row['total_rub'], '90000.00')
++        self.assertIsNone(row['rail'])
++        self.assertEqual(row['opts']['auto_currency'], 'RUB')
++
++    def test_invalid_combo_returns_field_errors(self):
++        response = self.api('rates:api_calculator',
++                            **{'pol': str(self.port.pk),
++                                    'date': self.SEARCH['date']})
++        self.assertEqual(response.status_code, 400)
++        errors = response.json()['errors']
++        flat = ' '.join(msg for msgs in errors.values() for msg in msgs)
++        self.assertIn('сочетани', flat)
++
++    def test_hidden_freight_not_in_rows(self):
++        visible = self.make_freight()
++        self.make_freight(api_shared=False)
++        data = self.api('rates:api_calculator', **self.sea_params()).json()
++        self.assertEqual([r['freight']['id'] for r in data['rows']],
++                         [visible.pk])
++
++    def test_commerce_hidden_still_visible_to_api(self):
++        # API-глаз независим от commerce_hidden (решение по флагам).
++        self.make_freight(commerce_hidden=True)
++        data = self.api('rates:api_calculator', **self.sea_params()).json()
++        self.assertEqual(data['count'], 1)
++
++    def test_recalculate_drop_per_row(self):
++        self.make_freight(city=self.city)
++        params = {'pol': str(self.port.pk), 'city': str(self.city.pk),
++                  'date': self.SEARCH['date']}
++        before = self.api('rates:api_calculator', **params).json()
++        row = before['rows'][0]
++        self.assertFalse(row['opts']['drop'])
++        body = dict(params)
++        body[f"drop_{row['key']}"] = '1'
++        after = self.post(body).json()
++        row = after['rows'][0]
++        self.assertTrue(row['opts']['drop'])
++        # Drop-off из справочника (150 USD) прибавился к итогу.
++        self.assertEqual(Decimal(after['rows'][0]['total_usd'])
++                         - Decimal(before['rows'][0]['total_usd']),
++                         Decimal('150.00'))
++
++    def test_excel_export(self):
++        self.make_freight()
++        body = dict(self.sea_params(), action='export')
++        response = self.post(body)
++        self.assertEqual(response.status_code, 200)
++        self.assertTrue(response.content[:2] == b'PK',
++                        'ожидался xlsx (zip-контейнер)')
++        self.assertIn('route_calculation.xlsx',
++                      response['Content-Disposition'])
++
++    def test_sailings_respect_api_shared(self):
++        self.make_freight()
++        # Выходы не раньше даты поиска (2026-06-01), cut_off ≤ etd ≤ eta.
++        common = dict(line=self.line, pol=self.port, pod=self.port,
++                      cut_off=date(2026, 6, 5), eta=date(2026, 6, 20),
++                      space_available=1, containers_available=1)
++        VesselSchedule.objects.create(
++            vessel='Видимое судно', etd=date(2026, 6, 8),
++            api_shared=True, **common)
++        VesselSchedule.objects.create(
++            vessel='Скрытое судно', etd=date(2026, 6, 12),
++            api_shared=False, **common)
++        data = self.api('rates:api_calculator', **self.sea_params()).json()
++        vessels = [s['vessel'] for s in data['rows'][0]['sailings']]
++        self.assertEqual(vessels, ['Видимое судно'])
++
++    def test_requires_token(self):
++        response = self.api('rates:api_calculator', header_token='')
++        self.assertEqual(response.status_code, 401)
