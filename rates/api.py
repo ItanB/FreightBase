@@ -82,6 +82,13 @@ def _serve(request, make_queryset, serialize, date_filters=None):
 
 
 def _serialize_freight(rate):
+    # «Итого» и блок «В ставку входит» — тот же расчёт, что в списке и на
+    # карточке ставки сайта (model.calculation → calculations.calculate_freight).
+    calculation = rate.calculation
+
+    def money(value):
+        return None if value is None else f'{value:.2f}'
+
     return {
         'id': rate.id,
         'valid_from': rate.valid_from.isoformat(),
@@ -103,6 +110,24 @@ def _serialize_freight(rate):
         'pick_up_included': rate.pick_up_included,
         'pick_up': str(rate.pick_up) if rate.pick_up_id else None,
         'special_rate_note': rate.special_rate_note,
+        'comments': rate.comments,
+        # Итого в списке и «В ставку входит» в окне «Подробнее» (v48).
+        'total_rate': money(calculation['total']),
+        'total_partial': bool(calculation['partial']),
+        'calculation': {
+            'items': [{'name': item['name'], 'amount': money(item['amount']),
+                       'source': item['source']} for item in calculation['items']],
+            'total': money(calculation['total']),
+            'partial': bool(calculation['partial']),
+            'warnings': list(calculation['warnings']),
+        },
+        'thc3': {
+            'amount': money(rate.thc_3d_cat) if rate.thc_3d_cat else None,
+            'currency': (rate.thc_3d_cat_currency.currency
+                         if rate.thc_3d_cat_currency else None),
+            'included': bool(rate.thc_3d_included),
+        },
+        'drop_included': bool(rate.drop_off_included),
         # Для кликабельных объектов в просмотрщике партнёра (v47).
         'shipping_line_id': rate.shipping_line_id,
         'terminal_id': rate.terminal_id,
