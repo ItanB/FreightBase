@@ -1,0 +1,118 @@
+--- a/rates/api.py
++++ b/rates/api.py
+@@ -82,6 +82,13 @@
+ 
+ 
+ def _serialize_freight(rate):
++    # «Итого» и блок «В ставку входит» — тот же расчёт, что в списке и на
++    # карточке ставки сайта (model.calculation → calculations.calculate_freight).
++    calculation = rate.calculation
++
++    def money(value):
++        return None if value is None else f'{value:.2f}'
++
+     return {
+         'id': rate.id,
+         'valid_from': rate.valid_from.isoformat(),
+@@ -103,6 +110,24 @@
+         'pick_up_included': rate.pick_up_included,
+         'pick_up': str(rate.pick_up) if rate.pick_up_id else None,
+         'special_rate_note': rate.special_rate_note,
++        'comments': rate.comments,
++        # Итого в списке и «В ставку входит» в окне «Подробнее» (v48).
++        'total_rate': money(calculation['total']),
++        'total_partial': bool(calculation['partial']),
++        'calculation': {
++            'items': [{'name': item['name'], 'amount': money(item['amount']),
++                       'source': item['source']} for item in calculation['items']],
++            'total': money(calculation['total']),
++            'partial': bool(calculation['partial']),
++            'warnings': list(calculation['warnings']),
++        },
++        'thc3': {
++            'amount': money(rate.thc_3d_cat) if rate.thc_3d_cat else None,
++            'currency': (rate.thc_3d_cat_currency.currency
++                         if rate.thc_3d_cat_currency else None),
++            'included': bool(rate.thc_3d_included),
++        },
++        'drop_included': bool(rate.drop_off_included),
+         # Для кликабельных объектов в просмотрщике партнёра (v47).
+         'shipping_line_id': rate.shipping_line_id,
+         'terminal_id': rate.terminal_id,
+--- a/rates/test_api_parity.py
++++ b/rates/test_api_parity.py
+@@ -13,9 +13,9 @@
+ from django.urls import reverse
+ 
+ from .models import (Agents, Cities, ContainerSizesTypes, Currencies, DropOff,
+-                     ExchangeRate, LocalCostLineCharge, LocalCosts, PickUp,
+-                     Ports, RailStations, ShippingLines, StorageDemurrage,
+-                     Terminals)
++                     ExchangeRate, FreightRates, FreightTerm,
++                     LocalCostLineCharge, LocalCosts, PickUp, Ports, RailStations,
++                     ShippingLines, StorageDemurrage, Terminals)
+ 
+ TOKEN = 'ab' * 32
+ ORIGIN = 'https://partner.example'
+@@ -294,3 +294,61 @@
+         self.assertEqual(by_id[self.storage_line.id]['target_id'], self.line.pk)
+         self.assertEqual(by_id[self.storage_term.id]['target_type'], 'terminal')
+         self.assertEqual(by_id[self.storage_station.id]['target_type'], 'station')
++
++
++class ApiFreightTotalsTests(ApiParityBase):
++    """«Итого» в списке и «В ставку входит» в «Подробнее» (v48)."""
++
++    def make_rate(self, **overrides):
++        fi, _ = FreightTerm.objects.get_or_create(code='FI',
++                                                   defaults={'description': ''})
++        lo, _ = FreightTerm.objects.get_or_create(code='LO',
++                                                   defaults={'description': ''})
++        data = dict(
++            shipping_line=self.line, container_size=self.ct40,
++            container_type=self.ct40, container_ownership='',
++            freight_rate=Decimal('1000.00'), currency=self.usd,
++            pol=self.port, pod=self.port,
++            freight_terms_in_pol=fi, freight_terms_in_pod=lo,
++            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31),
++            api_shared=True, comments='Комментарий ставки',
++            special_rate_note='СПЕЦ',
++        )
++        data.update(overrides)
++        return FreightRates.objects.create(**data)
++
++    def test_rate_carries_total_and_calculation(self):
++        rate = self.make_rate()
++        payload = self.api('rates:api_rates').json()
++        self.assertEqual(payload['count'], 1)
++        record = payload['rates'][0]
++        self.assertEqual(record['id'], rate.pk)
++        self.assertEqual(record['comments'], 'Комментарий ставки')
++        # Без подходящих локальных сборов итог = фрахт.
++        self.assertEqual(record['total_rate'], '1000.00')
++        self.assertEqual(record['calculation']['total'], '1000.00')
++        self.assertEqual(record['total_rate'], record['calculation']['total'])
++        self.assertFalse(record['total_partial'])
++        names = [item['name'] for item in record['calculation']['items']]
++        self.assertIn('Фрахт', names)
++        for item in record['calculation']['items']:
++            self.assertIn('amount', item)
++            self.assertIn('source', item)
++        self.assertIn('thc3', record)
++        self.assertFalse(record['drop_included'])
++
++    def test_total_matches_site_calculation_with_local_costs(self):
++        # Локальные сборы подходят по направлению (пустое = оба) — итог растёт.
++        self.local.direction = ''
++        self.local.save(update_fields=['direction'])
++        self.make_rate()
++        record = self.api('rates:api_rates').json()['rates'][0]
++        self.assertEqual(record['total_rate'], record['calculation']['total'])
++        total = Decimal(record['total_rate'])
++        self.assertGreater(total, Decimal('1000.00'))
++        names = [item['name'] for item in record['calculation']['items']]
++        self.assertTrue(any('Конвертация' in n for n in names), names)
++
++    def test_hidden_rate_not_in_api(self):
++        self.make_rate(api_shared=False)
++        self.assertEqual(self.api('rates:api_rates').json()['count'], 0)
