@@ -14,7 +14,8 @@ from django.urls import reverse
 
 from .models import (Agents, Cities, ContainerSizesTypes, Currencies, DropOff,
                      ExchangeRate, LocalCostLineCharge, LocalCosts, PickUp,
-                     Ports, ShippingLines, StorageDemurrage, Terminals)
+                     Ports, RailStations, ShippingLines, StorageDemurrage,
+                     Terminals)
 
 TOKEN = 'ab' * 32
 ORIGIN = 'https://partner.example'
@@ -76,8 +77,16 @@ class ApiParityBase(TestCase):
             terminal=cls.terminal, days_from=10,
             rate_per_day=Decimal('15.00'), currency=cls.usd,
             comments='Интервал терминала')
+        cls.station = RailStations.objects.create(
+            city=cls.city, station='Станция API', raskreditaciya=Decimal('250.00'),
+            raskreditaciya_currency=cls.usd, comments='Станционные условия')
+        cls.storage_station = StorageDemurrage.objects.create(
+            station=cls.station, days_from=0, days_to=5,
+            rate_per_day=Decimal('10.00'), currency=cls.usd,
+            comments='Интервал станции')
 
-    def api(self, url_name, token=TOKEN, header_token=None, origin=ORIGIN, **params):
+    def api(self, url_name, args=(), token=TOKEN, header_token=None, origin=ORIGIN,
+           **params):
         """token — что на сервере (FREIGHT_API_TOKEN), header_token — что шлём в заголовке."""
         env = {'FREIGHT_API_TOKEN': token or '', 'FREIGHT_API_ORIGINS': ORIGIN}
         kwargs = {}
@@ -88,7 +97,7 @@ class ApiParityBase(TestCase):
         if header_token:
             kwargs['HTTP_AUTHORIZATION'] = 'Bearer ' + header_token
         with patch.dict(os.environ, env):
-            return self.client.get(reverse(url_name), params, **kwargs)
+            return self.client.get(reverse(url_name, args=args), params, **kwargs)
 
 
 class ApiTokenAndMethodTests(ApiParityBase):
@@ -134,7 +143,7 @@ class ApiParityContentTests(ApiParityBase):
                                           'charge_name': 'Seal fee',
                                           'charge_amount': '25.00 USD',
                                           'direction': 'Импорт'}),
-            'rates:api_storage': (2, {'kind': 'Demurrage/detention',
+            'rates:api_storage': (3, {'kind': 'Demurrage/detention',
                                       'target': 'Линия API',
                                       'container_size': '40 / HC',
                                       'direction': 'Экспорт',
@@ -199,7 +208,7 @@ class ApiDateFilterTests(ApiParityBase):
     def test_storage_ignores_on_parameter(self):
         """У хранения дат нет: ?on= не фильтрует и не ломает ответ."""
         payload = self.api('rates:api_storage', on='2020-01-01').json()
-        self.assertEqual(payload['count'], 2)
+        self.assertEqual(payload['count'], 3)
 
     def test_invalid_date_is_400(self):
         response = self.api('rates:api_localcosts', on='01.06.2026')
@@ -224,3 +233,64 @@ class ApiCorsTests(ApiParityBase):
                                            HTTP_ACCESS_CONTROL_REQUEST_METHOD='GET')
         self.assertEqual(response.status_code, 204)
         self.assertEqual(response['Access-Control-Allow-Origin'], ORIGIN)
+
+
+
+class ApiDirectoryDetailTests(ApiParityBase):
+    """Карточки справочников для кликабельных объектов просмотрщика (v47)."""
+
+    def test_line_detail_with_contract_and_storage(self):
+        response = self.api('rates:api_line_detail', args=[self.line.pk])
+        self.assertEqual(response.status_code, 200)
+        record = response.json()['rates'][0]
+        self.assertEqual(record['lines'], 'Линия API')
+        self.assertIn('contract_number', record)
+        self.assertIn('comments', record)
+        self.assertEqual(len(record['storage']), 1)
+        self.assertEqual(record['storage'][0]['rate_per_day'], '20.00')
+        self.assertEqual(record['storage'][0]['kind'], 'Demurrage/detention')
+
+    def test_terminal_detail_with_storage(self):
+        response = self.api('rates:api_terminal_detail', args=[self.terminal.pk])
+        self.assertEqual(response.status_code, 200)
+        record = response.json()['rates'][0]
+        self.assertEqual(record['terminal'], 'Терминал API')
+        self.assertEqual(record['port'], 'Порт API (Россия)')
+        self.assertEqual(len(record['storage']), 1)
+        self.assertEqual(record['storage'][0]['comments'], 'Интервал терминала')
+
+    def test_station_detail_with_raskreditaciya_and_storage(self):
+        response = self.api('rates:api_station_detail', args=[self.station.pk])
+        self.assertEqual(response.status_code, 200)
+        record = response.json()['rates'][0]
+        self.assertEqual(record['station'], 'Станция API')
+        self.assertEqual(record['city'], 'Город API')
+        self.assertEqual(record['raskreditaciya'], '250.00')
+        self.assertEqual(record['raskreditaciya_currency'], 'USD')
+        self.assertEqual(record['comments'], 'Станционные условия')
+        self.assertEqual(len(record['storage']), 1)
+
+    def test_unknown_pk_is_404(self):
+        for name in ('rates:api_line_detail', 'rates:api_terminal_detail',
+                     'rates:api_station_detail'):
+            with self.subTest(endpoint=name):
+                response = self.api(name, args=[999999])
+                self.assertEqual(response.status_code, 404)
+
+    def test_detail_requires_token(self):
+        response = self.api('rates:api_line_detail', args=[self.line.pk], token='')
+        self.assertEqual(response.status_code, 404)
+        response = self.api('rates:api_line_detail', args=[self.line.pk],
+                            header_token='ff' * 32)
+        self.assertEqual(response.status_code, 401)
+
+    def test_list_records_carry_ids_for_links(self):
+        local = self.api('rates:api_localcosts').json()['rates'][0]
+        self.assertEqual(local['line_id'], self.line.pk)
+        self.assertEqual(local['terminal_id'], self.terminal.pk)
+        storage = self.api('rates:api_storage').json()['rates']
+        by_id = {r['id']: r for r in storage}
+        self.assertEqual(by_id[self.storage_line.id]['target_type'], 'line')
+        self.assertEqual(by_id[self.storage_line.id]['target_id'], self.line.pk)
+        self.assertEqual(by_id[self.storage_term.id]['target_type'], 'terminal')
+        self.assertEqual(by_id[self.storage_station.id]['target_type'], 'station')

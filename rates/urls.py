@@ -3,9 +3,10 @@ from django.urls import path
 
 from . import models
 from .api import (api_auto_delivery, api_containers, api_dropoff,
-                  api_exchange_rates, api_linecharges, api_localcosts, api_pickup,
-                  api_rates, api_rail_export, api_rail_import, api_schedules,
-                  api_storage)
+                  api_exchange_rates, api_line_detail, api_linecharges,
+                  api_localcosts, api_pickup, api_rates, api_rail_export,
+                  api_rail_import, api_schedules, api_station_detail,
+                  api_storage, api_terminal_detail)
 from .bulk import tariff_bulk
 from .excel_export import excel_export
 from .views import (
@@ -69,6 +70,9 @@ urlpatterns = [
     path('api/exchange-rates/', api_exchange_rates, name='api_exchange_rates'),
     path('api/linecharges/', api_linecharges, name='api_linecharges'),
     path('api/storage/', api_storage, name='api_storage'),
+    path('api/lines/<int:pk>/', api_line_detail, name='api_line_detail'),
+    path('api/terminals/<int:pk>/', api_terminal_detail, name='api_terminal_detail'),
+    path('api/stations/<int:pk>/', api_station_detail, name='api_station_detail'),
     path('freight/localcosts_list', LocalCostsListView.as_view(), name='localcosts_list'),
     path('freight/localcosts/create/', LocalCostsCreateView.as_view(), name='localcosts_create'),
     path('freight/localcosts/<int:pk>/', RateDetailView.as_view(

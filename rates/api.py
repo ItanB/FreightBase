@@ -15,8 +15,8 @@ from django.http import HttpResponse, HttpResponseNotAllowed, JsonResponse
 
 from .models import (AutoDelivery, ContainerRelease, DropOff, ExchangeRate,
                      FreightRates, LocalCostLineCharge, LocalCosts, PickUp,
-                     RailTariffExport, RailTariffImport, StorageDemurrage,
-                     VesselSchedule)
+                     RailStations, RailTariffExport, RailTariffImport,
+                     ShippingLines, StorageDemurrage, Terminals, VesselSchedule)
 
 CORS_ALLOW_METHODS = 'GET, OPTIONS'
 CORS_ALLOW_HEADERS = 'Authorization, Content-Type'
@@ -103,6 +103,9 @@ def _serialize_freight(rate):
         'pick_up_included': rate.pick_up_included,
         'pick_up': str(rate.pick_up) if rate.pick_up_id else None,
         'special_rate_note': rate.special_rate_note,
+        # Для кликабельных объектов в просмотрщике партнёра (v47).
+        'shipping_line_id': rate.shipping_line_id,
+        'terminal_id': rate.terminal_id,
     }
 
 
@@ -120,6 +123,9 @@ def _serialize_schedule(record):
         'pod': str(record.pod),
         'arrival_terminal': str(record.arrival_terminal) if record.arrival_terminal_id else None,
         'eta': record.eta.isoformat(),
+        'line_id': record.line_id,
+        'departure_terminal_id': record.departure_terminal_id,
+        'arrival_terminal_id': record.arrival_terminal_id,
     }
 
 
@@ -140,9 +146,11 @@ def _serialize_rail(record, with_terminal):
         'rate_currency': record.rate_currency.currency,
         'security_cost': str(record.security_cost),
         'security_currency': record.security_currency.currency,
+        'station_id': record.station_id,
     }
     if with_terminal:
         payload['terminal'] = str(record.terminal) if record.terminal_id else None
+        payload['terminal_id'] = record.terminal_id
     return payload
 
 
@@ -272,6 +280,8 @@ def _serialize_localcost(record):
         'thc_3d': '%s %s' % (record.thc_3d_cat, record.currency_thc_3d_cat.currency),
         'line_charges': '; '.join(charges) or None,
         'direction': record.direction or None,
+        'line_id': record.line_id,
+        'terminal_id': record.terminal_id,
     }
 
 
@@ -287,6 +297,7 @@ def _serialize_dropoff(record):
         'city': record.city.name,
         'container': _container_label(record),
         'drop_off_cost': cost,
+        'line_id': record.line_id,
     }
 
 
@@ -302,6 +313,7 @@ def _serialize_pickup(record):
         'city': record.city.name,
         'container': _container_label(record),
         'pick_up_cost': cost,
+        'line_id': record.line_id,
     }
 
 
@@ -333,6 +345,8 @@ def _serialize_linecharge(record):
         'charge_name': record.charge_name,
         'charge_amount': amount,
         'direction': record.direction or None,
+        'line_id': local.line_id,
+        'terminal_id': local.terminal_id,
     }
 
 
@@ -349,6 +363,10 @@ def _serialize_storage(record):
         'rate_per_day': str(record.rate_per_day),
         'currency': record.currency.currency if record.currency_id else None,
         'comments': record.comments,
+        'target_type': ('line' if record.line_id else
+                        'terminal' if record.terminal_id else
+                        'station' if record.station_id else None),
+        'target_id': (record.line_id or record.terminal_id or record.station_id),
     }
 
 
@@ -415,3 +433,82 @@ def api_storage(request):
         _serialize_storage,
         None,
     )
+
+
+def _serve_object(request, loader):
+    """Карточка справочника: та же аутентификация, что у списочного API (v47)."""
+    if request.method == 'OPTIONS':
+        return _with_cors(request, HttpResponse(status=204))
+    if request.method != 'GET':
+        return _with_cors(request, HttpResponseNotAllowed(['GET', 'OPTIONS']))
+    state = _token_state(request)
+    if state is None:
+        return _json(request, 404, {'detail': 'API access is not configured.'})
+    if not state:
+        response = _json(request, 401, {'detail': 'Invalid or missing bearer token.'})
+        response['WWW-Authenticate'] = 'Bearer realm="rates-api"'
+        return response
+    payload = loader()
+    if payload is None:
+        return _json(request, 404, {'detail': 'Not found.'})
+    return _json(request, 200, {'count': 1, 'rates': [payload]})
+
+
+def _storage_rows(target, **lookups):
+    return [_serialize_storage(row) for row in
+            StorageDemurrage.objects.filter(**lookups).select_related(
+                'container_size', 'currency')]
+
+
+def api_line_detail(request, pk):
+    """Карточка морской линии: договор, комментарии и demurrage-строки."""
+    def loader():
+        try:
+            line = ShippingLines.objects.get(pk=pk)
+        except ShippingLines.DoesNotExist:
+            return None
+        return {
+            'id': line.id,
+            'lines': line.lines,
+            'contract_number': line.contract_number,
+            'comments': line.comments,
+            'storage': _storage_rows(line, line=line),
+        }
+    return _serve_object(request, loader)
+
+
+def api_terminal_detail(request, pk):
+    """Карточка терминала: порт и строки хранения."""
+    def loader():
+        try:
+            terminal = Terminals.objects.get(pk=pk)
+        except Terminals.DoesNotExist:
+            return None
+        return {
+            'id': terminal.id,
+            'port': str(terminal.port),
+            'terminal': terminal.terminal,
+            'storage': _storage_rows(terminal, terminal=terminal),
+        }
+    return _serve_object(request, loader)
+
+
+def api_station_detail(request, pk):
+    """Карточка станции: город, раскредитация, комментарии и строки хранения."""
+    def loader():
+        try:
+            station = RailStations.objects.get(pk=pk)
+        except RailStations.DoesNotExist:
+            return None
+        return {
+            'id': station.id,
+            'city': str(station.city),
+            'station': station.station,
+            'raskreditaciya': (str(station.raskreditaciya)
+                               if station.raskreditaciya else None),
+            'raskreditaciya_currency': (station.raskreditaciya_currency.currency
+                                        if station.raskreditaciya_currency_id else None),
+            'comments': station.comments,
+            'storage': _storage_rows(station, station=station),
+        }
+    return _serve_object(request, loader)
