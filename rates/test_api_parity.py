@@ -297,7 +297,7 @@ class ApiDirectoryDetailTests(ApiParityBase):
 
 
 class ApiFreightTotalsTests(ApiParityBase):
-    """«Итого» в списке и «В ставку входит» в «Подробнее» (v48)."""
+    """«Итого» в списке, «В ставку входит» в «Подробнее» (v48), карточка и бюджет запросов (v49)."""
 
     def make_rate(self, **overrides):
         fi, _ = FreightTerm.objects.get_or_create(code='FI',
@@ -334,8 +334,46 @@ class ApiFreightTotalsTests(ApiParityBase):
         for item in record['calculation']['items']:
             self.assertIn('amount', item)
             self.assertIn('source', item)
-        self.assertIn('thc3', record)
+        # Список без THC 3-й категории (v49): блок отдаёт карточка —
+        # иначе список стоил 5 запросов на ставку (151 на страницу).
+        self.assertNotIn('thc3', record)
         self.assertFalse(record['drop_included'])
+
+    def test_detail_returns_full_calculation_and_thc3(self):
+        rate = self.make_rate()
+        self.local.thc_3d_cat = Decimal('50.00')
+        self.local.direction = ''
+        self.local.save(update_fields=['thc_3d_cat', 'direction'])
+        response = self.api('rates:api_freight_detail', args=[rate.pk])
+        self.assertEqual(response.status_code, 200)
+        record = response.json()['rates'][0]
+        self.assertEqual(record['id'], rate.pk)
+        names = [item['name'] for item in record['calculation']['items']]
+        self.assertIn('Фрахт', names)
+        # Флаг выключен — THC 3-й категории в итог не входит (красная строка).
+        self.assertFalse(record['thc3']['included'])
+        self.assertEqual(record['thc3']['amount'], '50.00')
+        self.assertEqual(record['thc3']['currency'], 'USD')
+        # Локальные сборы с направлением «оба» попадают в итог.
+        self.assertGreater(Decimal(record['total_rate']), Decimal('1000.00'))
+
+    def test_detail_hidden_rate_404(self):
+        rate = self.make_rate(api_shared=False)
+        response = self.api('rates:api_freight_detail', args=[rate.pk])
+        self.assertEqual(response.status_code, 404)
+
+    def test_list_query_budget(self):
+        # Список — только расчёт итога (1 запрос на ставку), без блока THC.
+        # Замер: v48 стоил 7 запросов на ставку (151 на страницу из 25).
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.make_rate()
+        with CaptureQueriesContext(connection) as ctx:
+            response = self.api('rates:api_rates')
+        self.assertEqual(response.status_code, 200)
+        self.assertLessEqual(
+            len(ctx.captured_queries), 5,
+            f'список из одной ставки занял {len(ctx.captured_queries)} запросов')
 
     def test_total_matches_site_calculation_with_local_costs(self):
         # Локальные сборы подходят по направлению (пустое = оба) — итог растёт.

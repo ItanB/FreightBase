@@ -81,15 +81,24 @@ def _serve(request, make_queryset, serialize, date_filters=None):
     return _json(request, 200, {'count': len(records), 'rates': records})
 
 
-def _serialize_freight(rate):
+def _freight_queryset():
+    return FreightRates.objects.filter(api_shared=True).select_related(
+        'shipping_line', 'container_size', 'container_type', 'currency', 'pol', 'pod',
+        'freight_terms_in_pol', 'freight_terms_in_pod', 'terminal', 'agent', 'city', 'pick_up')
+
+
+def _serialize_freight(rate, brief=False):
     # «Итого» и блок «В ставку входит» — тот же расчёт, что в списке и на
     # карточке ставки сайта (model.calculation → calculations.calculate_freight).
+    # Список (brief=True) считает только итог — по одному расчёту на ставку.
+    # Блок и THC 3-й категории отдаёт карточка api_freight_detail (v49):
+    # раньше THC-свойства стоили 5 запросов на ставку и замедляли список.
     calculation = rate.calculation
 
     def money(value):
         return None if value is None else f'{value:.2f}'
 
-    return {
+    payload = {
         'id': rate.id,
         'valid_from': rate.valid_from.isoformat(),
         'valid_to': rate.valid_to.isoformat(),
@@ -121,17 +130,24 @@ def _serialize_freight(rate):
             'partial': bool(calculation['partial']),
             'warnings': list(calculation['warnings']),
         },
-        'thc3': {
-            'amount': money(rate.thc_3d_cat) if rate.thc_3d_cat else None,
-            'currency': (rate.thc_3d_cat_currency.currency
-                         if rate.thc_3d_cat_currency else None),
-            'included': bool(rate.thc_3d_included),
-        },
         'drop_included': bool(rate.drop_off_included),
         # Для кликабельных объектов в просмотрщике партнёра (v47).
         'shipping_line_id': rate.shipping_line_id,
         'terminal_id': rate.terminal_id,
     }
+    if not brief:
+        # Один запрос вместо пары свойств модели thc_3d_cat/thc_3d_cat_currency
+        # (каждое своё время вызывало _get_local_costs, а обращение к свойству
+        # повторялось в условии и в значении — 5 запросов на ставку).
+        local = rate._get_local_costs()
+        thc3_amount = local.thc_3d_cat if local else None
+        thc3_currency = local.currency_thc_3d_cat if (local and thc3_amount) else None
+        payload['thc3'] = {
+            'amount': money(thc3_amount) if thc3_amount else None,
+            'currency': thc3_currency.currency if thc3_currency else None,
+            'included': bool(rate.thc_3d_included),
+        }
+    return payload
 
 
 def _serialize_schedule(record):
@@ -218,10 +234,8 @@ def _serialize_auto(record):
 def api_rates(request):
     return _serve(
         request,
-        lambda: FreightRates.objects.filter(api_shared=True).select_related(
-            'shipping_line', 'container_size', 'container_type', 'currency', 'pol', 'pod',
-            'freight_terms_in_pol', 'freight_terms_in_pod', 'terminal', 'agent', 'city', 'pick_up'),
-        _serialize_freight,
+        _freight_queryset,
+        _serialize_freight_brief,
         ('valid_from__lte', 'valid_to__gte'),
     )
 
@@ -483,6 +497,21 @@ def _storage_rows(target, **lookups):
     return [_serialize_storage(row) for row in
             StorageDemurrage.objects.filter(**lookups).select_related(
                 'container_size', 'currency')]
+
+
+def _serialize_freight_brief(rate):
+    return _serialize_freight(rate, brief=True)
+
+
+def api_freight_detail(request, pk):
+    """Карточка ставки: полный расчёт «В ставку входит» и THC 3-й категории (v49)."""
+    def loader():
+        try:
+            rate = _freight_queryset().get(pk=pk)
+        except FreightRates.DoesNotExist:
+            return None
+        return _serialize_freight(rate)
+    return _serve_object(request, loader)
 
 
 def api_line_detail(request, pk):
