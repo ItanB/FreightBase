@@ -145,7 +145,9 @@ def terminals_match(freight, sailing):
     return False
 
 
-def build_routes(search, options=None, exclude_hidden=False):
+def build_routes(search, options=None, exclude_hidden=False, api_shared_only=False):
+    """api_shared_only=True — глаз внешнего API: только записи с флагом «В API»
+    (для партнёрского калькулятора); сайт этот флаг не использует."""
     pol, pod, city, on_date = search.get('pol'), search.get('pod'), search.get('city'), search['date']
     origin_city = search.get('origin_city')
     origin_address = (search.get('origin_address') or '').strip()
@@ -176,6 +178,8 @@ def build_routes(search, options=None, exclude_hidden=False):
         freight_qs = freight_qs.filter(Q(special_rate_note__isnull=True) | Q(special_rate_note=''))
     if exclude_hidden:
         freight_qs = freight_qs.exclude(commerce_hidden=True)
+    if api_shared_only:
+        freight_qs = freight_qs.filter(api_shared=True)
     rail_qs = None
     if mode == 'city':
         rail_qs = RailTariffImport.objects.filter(
@@ -196,6 +200,8 @@ def build_routes(search, options=None, exclude_hidden=False):
         rail_qs = rail_qs.filter(container_size__size__iexact=container.size, container_type__type__iexact=container.type)
     if rail_qs is not None and exclude_hidden:
         rail_qs = rail_qs.exclude(commerce_hidden=True)
+    if rail_qs is not None and api_shared_only:
+        rail_qs = rail_qs.filter(api_shared=True)
     departures = VesselSchedule.objects.filter(etd__gte=on_date)
     if pol:
         departures = departures.filter(pol=pol)
@@ -203,6 +209,8 @@ def build_routes(search, options=None, exclude_hidden=False):
         departures = departures.filter(pod=pod)
     if exclude_hidden:
         departures = departures.exclude(commerce_hidden=True)
+    if api_shared_only:
+        departures = departures.filter(api_shared=True)
     schedules = {}
     for departure in departures:
         schedules.setdefault((departure.line_id, departure.pod_id), []).append(departure)
@@ -260,6 +268,8 @@ def build_routes(search, options=None, exclude_hidden=False):
                 )
                 if exclude_hidden:
                     release_qs = release_qs.exclude(commerce_hidden=True)
+                if api_shared_only:
+                    release_qs = release_qs.filter(api_shared=True)
                 releases = list(release_qs.select_related('currency', 'owner', 'issue_port', 'issue_city', 'return_port', 'return_city'))
             if not releases:
                 soc_issue = 'not_found'
@@ -314,12 +324,15 @@ def build_routes(search, options=None, exclude_hidden=False):
         # Записи авто-доставки до финального адреса: выбор — по точке прибытия в строке.
         final_records = []
         if final_address:
-            final_records = list(AutoDelivery.objects.filter(
+            final_qs = AutoDelivery.objects.filter(
                 unloading_place=final_address,
                 container_size=freight.container_size,
                 container_type=freight.container_type,
                 valid_from__lte=on_date, valid_to__gte=on_date,
-            ).exclude(delivery_cost__isnull=True).exclude(
+            )
+            if api_shared_only:
+                final_qs = final_qs.filter(api_shared=True)
+            final_records = list(final_qs.exclude(delivery_cost__isnull=True).exclude(
                 currency__isnull=True).select_related(
                 'currency', 'loading_port', 'loading_city', 'loading_station'))
 

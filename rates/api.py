@@ -12,13 +12,16 @@ import os
 from datetime import datetime
 
 from django.http import HttpResponse, HttpResponseNotAllowed, JsonResponse
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
 
-from .models import (AutoDelivery, ContainerRelease, DropOff, ExchangeRate,
-                     FreightRates, LocalCostLineCharge, LocalCosts, PickUp,
-                     RailStations, RailTariffExport, RailTariffImport,
-                     ShippingLines, StorageDemurrage, Terminals, VesselSchedule)
+from .models import (AutoDelivery, Cities, ContainerRelease, ContainerSizesTypes,
+                     DropOff, ExchangeRate, FreightRates, LocalCostLineCharge,
+                     LocalCosts, PickUp, Ports, RailStations, RailTariffExport,
+                     RailTariffImport, ShippingLines, StorageDemurrage,
+                     Terminals, VesselSchedule)
 
-CORS_ALLOW_METHODS = 'GET, OPTIONS'
+CORS_ALLOW_METHODS = 'GET, POST, OPTIONS'
 CORS_ALLOW_HEADERS = 'Authorization, Content-Type'
 
 
@@ -501,6 +504,179 @@ def _storage_rows(target, **lookups):
 
 def _serialize_freight_brief(rate):
     return _serialize_freight(rate, brief=True)
+
+
+def _calculator_options(on_date):
+    """Варианты полей формы калькулятора — в глазу API (только «В API»)."""
+    places_qs = AutoDelivery.objects.exclude(unloading_place='').filter(
+        valid_from__lte=on_date, valid_to__gte=on_date, api_shared=True,
+    )
+    places = list(places_qs.values_list('unloading_place', flat=True)
+                  .distinct().order_by('unloading_place'))
+    return {
+        'date': on_date.isoformat(),
+        'ports': [{'id': port.pk, 'label': str(port)}
+                  for port in Ports.objects.order_by('sea_ports', 'country')],
+        'cities': [{'id': city.pk, 'label': str(city)}
+                   for city in Cities.objects.order_by('name')],
+        'containers': [{'id': c.pk, 'label': str(c)} for c in
+                       ContainerSizesTypes.objects.exclude(type__iexact='COC')
+                       .exclude(type__iexact='SOC').order_by('size', 'type', 'pk')],
+        'final_address': places,
+    }
+
+
+def _calc_row_json(row, on_date):
+    """Строка калькулятора — ячейки один в один с таблицей на сайте."""
+    freight = row['freight']
+    opts = row['opts']
+    rail = row['rail']
+    auto_final = row['auto_final']
+    pick = row['pick']
+    soc = row['soc']
+    return {
+        'key': row['key'],
+        'mode': row['mode'],
+        'is_best': bool(row['is_best']),
+        'warnings': list(row['warnings']),
+        'freight': {
+            'id': freight.pk,
+            'pol': freight.pol.sea_ports,
+            'pod': freight.pod.sea_ports,
+            'ownership': freight.container_ownership or '',
+            'line': freight.shipping_line.lines,
+            'container': f'{freight.container_size.size}/{freight.container_type.type}'
+                         + (f'/{freight.container_ownership}' if freight.container_ownership else ''),
+            'currency': freight.currency.currency,
+            'total': f"{row['calculation']['total']:.2f}",
+            'special_rate_note': freight.special_rate_note or '',
+            'drop_off_included': bool(freight.drop_off_included),
+        },
+        'city': row['city'].name if row['city'] else None,
+        'final_address': row['final_address'] or None,
+        'arrival': row['arrival'].terminal if row['arrival'] else None,
+        'sailings': [{
+            'etd': sailing.etd.strftime('%d.%m.%Y'),
+            'vessel': sailing.vessel or '',
+            'space': sailing.get_space_available_display(),
+            'space_value': sailing.space_available,
+            'containers': sailing.get_containers_available_display(),
+            'containers_value': sailing.containers_available,
+            'cut_off': sailing.cut_off.strftime('%d.%m.%Y'),
+            'cut_off_passed': bool(sailing.cut_off < on_date),
+        } for sailing in row['sailings']],
+        'rail': None if rail is None else {
+            'id': rail.pk,
+            'rate': str(rail.rate),
+            'currency': rail.rate_currency.currency,
+            'operator': rail.operator.name,
+            'station': rail.station.station,
+            'weight': rail.get_weight_choice_display(),
+            'security_cost': ('' if rail.security_cost is None else str(rail.security_cost)),
+            'security_currency': (rail.security_currency.currency
+                                  if rail.security_currency_id else ''),
+            'is_export': bool(row['rail_is_export']),
+        },
+        'opts': {
+            'drop': bool(opts['drop']),
+            'security': bool(opts['security']),
+            'auto': opts['auto'],
+            'auto_currency': opts['auto_currency'],
+            'manual': bool(opts.get('manual')),
+            'auto_port': bool(opts.get('auto_port')),
+            'errors': list(opts['errors']),
+        },
+        'auto_final': None if auto_final is None else {
+            'delivery_cost': str(auto_final.delivery_cost),
+            'currency': auto_final.currency.currency,
+            'loading': str(auto_final.loading_port or auto_final.loading_city
+                           or auto_final.loading_station or ''),
+        },
+        'pick': None if pick is None else {
+            'cost': str(pick.pick_up_cost),
+            'currency': pick.currency.currency,
+            'city': pick.city.name,
+        },
+        'soc': None if soc is None else {
+            'amount': str(soc['amount']),
+            'currency': soc['currency'].currency,
+            'release': (f"{soc['release'].owner} · "
+                        f"{soc['release'].issue_port or soc['release'].issue_city} → "
+                        f"{soc['release'].return_port or soc['release'].return_city}"),
+        },
+        'total_usd': None if row['total_usd'] is None else f"{row['total_usd']:.2f}",
+        'total_rub': None if row['total_rub'] is None else f"{row['total_rub']:.2f}",
+    }
+
+
+@csrf_exempt
+def api_calculator(request):
+    """Калькулятор маршрутов: та же форма и расчёт, что на сайте (v50).
+
+    GET — поиск (поля в querystring, как GET-форма сайта), POST — пересчёт
+    по строкам (ключи drop_/security_/auto_/manual_/autoport_ в теле, как у
+    POST-формы сайта) и выгрузка action=export. Работает только на записях
+    с api_shared=True — глаз внешнего API.
+    """
+    if request.method == 'OPTIONS':
+        return _with_cors(request, HttpResponse(status=204))
+    if request.method not in ('GET', 'POST'):
+        return _with_cors(request, HttpResponseNotAllowed(['GET', 'POST', 'OPTIONS']))
+    state = _token_state(request)
+    if state is None:
+        return _json(request, 404, {'detail': 'API access is not configured.'})
+    if not state:
+        response = _json(request, 401, {'detail': 'Invalid or missing bearer token.'})
+        response['WWW-Authenticate'] = 'Bearer realm="rates-api"'
+        return response
+
+    from .route_calculator import RouteSearchForm, build_routes
+
+    raw = request.POST if request.method == 'POST' else request.GET
+    data = {key: values[-1] for key, values in raw.lists()
+            if key not in ('options', 'action')}
+    want_options = request.method == 'GET' and raw.get('options') == '1'
+    searched = any(data.get(key) for key in ('pol', 'pod', 'city', 'origin_city'))
+    date_value = data.get('date') or ''
+    try:
+        on_date = (datetime.strptime(date_value, '%Y-%m-%d').date()
+                   if date_value else timezone.localdate())
+    except ValueError:
+        on_date = timezone.localdate()
+
+    form = RouteSearchForm(data if searched else None, exclude_hidden=False)
+    rows_json, truncated, errors = None, False, None
+    if searched and form.is_valid():
+        rows, truncated = build_routes(
+            form.cleaned_data,
+            request.POST if request.method == 'POST' else None,
+            exclude_hidden=False, api_shared_only=True)
+        on_date = form.cleaned_data['date']
+        if request.method == 'POST' and raw.get('action') == 'export':
+            if any(row['opts']['errors'] for row in rows):
+                return _json(request, 400, {
+                    'detail': 'Исправьте ошибки стоимости авто перед выгрузкой.'})
+            if truncated:
+                return _json(request, 400, {
+                    'detail': 'Уточните маршрут: количество вариантов превышает '
+                              'допустимый предел для экспорта.'})
+            from .views import route_calculator_excel
+            return _with_cors(request, route_calculator_excel(form.cleaned_data, rows))
+        rows_json = [_calc_row_json(row, on_date) for row in rows]
+    elif searched:
+        errors = {name: [str(message) for message in messages]
+                  for name, messages in form.errors.items()}
+
+    payload = {
+        'count': len(rows_json) if rows_json is not None else 0,
+        'truncated': truncated,
+        'rows': rows_json,
+    }
+    if errors is not None:
+        payload['errors'] = errors
+    if want_options or not searched:
+        payload['options'] = _calculator_options(on_date)
+    return _json(request, 400 if errors is not None else 200, payload)
 
 
 def api_freight_detail(request, pk):

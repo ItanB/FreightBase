@@ -15,7 +15,7 @@ from django.urls import reverse
 from .models import (Agents, Cities, ContainerSizesTypes, Currencies, DropOff,
                      ExchangeRate, FreightRates, FreightTerm,
                      LocalCostLineCharge, LocalCosts, PickUp, Ports, RailStations,
-                     ShippingLines, StorageDemurrage, Terminals)
+                     ShippingLines, StorageDemurrage, Terminals, VesselSchedule)
 
 TOKEN = 'ab' * 32
 ORIGIN = 'https://partner.example'
@@ -219,7 +219,7 @@ class ApiCorsTests(ApiParityBase):
     def test_allowed_origin_gets_cors_header(self):
         response = self.api('rates:api_storage')
         self.assertEqual(response['Access-Control-Allow-Origin'], ORIGIN)
-        self.assertEqual(response['Access-Control-Allow-Methods'], 'GET, OPTIONS')
+        self.assertEqual(response['Access-Control-Allow-Methods'], 'GET, POST, OPTIONS')
 
     def test_unknown_origin_gets_no_cors_header(self):
         response = self.api('rates:api_storage', origin='https://evil.example')
@@ -390,3 +390,150 @@ class ApiFreightTotalsTests(ApiParityBase):
     def test_hidden_rate_not_in_api(self):
         self.make_rate(api_shared=False)
         self.assertEqual(self.api('rates:api_rates').json()['count'], 0)
+
+
+class ApiCalculatorTests(ApiParityBase):
+    """Калькулятор маршрутов в API: форма, поиск, пересчёт, Excel (v50)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        # Итоги в USD и RUB требуют обеих валют и курса между ними.
+        cls.rub = Currencies.objects.create(currency='RUB')
+        cls.usd_rub = ExchangeRate.objects.create(
+            from_currency=cls.usd, to_currency=cls.rub,
+            effective_date=date(2025, 1, 1), rate=Decimal('90.0000'))
+
+    SEARCH = {'date': '2026-06-01'}
+
+    def make_freight(self, **overrides):
+        fi, _ = FreightTerm.objects.get_or_create(code='FI',
+                                                   defaults={'description': ''})
+        lo, _ = FreightTerm.objects.get_or_create(code='LO',
+                                                   defaults={'description': ''})
+        data = dict(
+            shipping_line=self.line, container_size=self.ct40,
+            container_type=self.ct40, container_ownership='',
+            freight_rate=Decimal('1000.00'), currency=self.usd,
+            pol=self.port, pod=self.port,
+            freight_terms_in_pol=fi, freight_terms_in_pod=lo,
+            valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31),
+            api_shared=True,
+        )
+        data.update(overrides)
+        return FreightRates.objects.create(**data)
+
+    def post(self, data, token=TOKEN, origin=ORIGIN):
+        env = {'FREIGHT_API_TOKEN': token or '', 'FREIGHT_API_ORIGINS': origin}
+        kwargs = {}
+        if origin:
+            kwargs['HTTP_ORIGIN'] = origin
+        if token:
+            kwargs['HTTP_AUTHORIZATION'] = 'Bearer ' + token
+        with patch.dict(os.environ, env):
+            return self.client.post(reverse('rates:api_calculator'), data, **kwargs)
+
+    def sea_params(self):
+        return {'pol': str(self.port.pk), 'pod': str(self.port.pk),
+                'date': self.SEARCH['date']}
+
+    def test_options_without_search(self):
+        response = self.api('rates:api_calculator')
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data['rows'])
+        options = data['options']
+        self.assertEqual([p['label'] for p in options['ports']],
+                         ['Порт API (Россия)'])
+        self.assertEqual([c['label'] for c in options['cities']], ['Город API'])
+        self.assertEqual([c['label'] for c in options['containers']], ['40 / HC'])
+        self.assertEqual(options['final_address'], [])
+
+    def test_sea_search_rows_like_site(self):
+        rate = self.make_freight()
+        response = self.api('rates:api_calculator', **self.sea_params())
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        self.assertFalse(data['truncated'])
+        row = data['rows'][0]
+        self.assertEqual(row['mode'], 'sea')
+        self.assertEqual(row['freight']['id'], rate.pk)
+        self.assertEqual(row['freight']['total'], '1000.00')
+        self.assertEqual(row['freight']['container'], '40/HC')
+        # Морская часть без предупреждений — полный итог, лучшая цена.
+        self.assertEqual(row['warnings'], [])
+        self.assertTrue(row['is_best'])
+        self.assertEqual(row['total_usd'], '1000.00')
+        self.assertEqual(row['total_rub'], '90000.00')
+        self.assertIsNone(row['rail'])
+        self.assertEqual(row['opts']['auto_currency'], 'RUB')
+
+    def test_invalid_combo_returns_field_errors(self):
+        response = self.api('rates:api_calculator',
+                            **{'pol': str(self.port.pk),
+                                    'date': self.SEARCH['date']})
+        self.assertEqual(response.status_code, 400)
+        errors = response.json()['errors']
+        flat = ' '.join(msg for msgs in errors.values() for msg in msgs)
+        self.assertIn('сочетани', flat)
+
+    def test_hidden_freight_not_in_rows(self):
+        visible = self.make_freight()
+        self.make_freight(api_shared=False)
+        data = self.api('rates:api_calculator', **self.sea_params()).json()
+        self.assertEqual([r['freight']['id'] for r in data['rows']],
+                         [visible.pk])
+
+    def test_commerce_hidden_still_visible_to_api(self):
+        # API-глаз независим от commerce_hidden (решение по флагам).
+        self.make_freight(commerce_hidden=True)
+        data = self.api('rates:api_calculator', **self.sea_params()).json()
+        self.assertEqual(data['count'], 1)
+
+    def test_recalculate_drop_per_row(self):
+        self.make_freight(city=self.city)
+        params = {'pol': str(self.port.pk), 'city': str(self.city.pk),
+                  'date': self.SEARCH['date']}
+        before = self.api('rates:api_calculator', **params).json()
+        row = before['rows'][0]
+        self.assertFalse(row['opts']['drop'])
+        body = dict(params)
+        body[f"drop_{row['key']}"] = '1'
+        after = self.post(body).json()
+        row = after['rows'][0]
+        self.assertTrue(row['opts']['drop'])
+        # Drop-off из справочника (150 USD) прибавился к итогу.
+        self.assertEqual(Decimal(after['rows'][0]['total_usd'])
+                         - Decimal(before['rows'][0]['total_usd']),
+                         Decimal('150.00'))
+
+    def test_excel_export(self):
+        self.make_freight()
+        body = dict(self.sea_params(), action='export')
+        response = self.post(body)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.content[:2] == b'PK',
+                        'ожидался xlsx (zip-контейнер)')
+        self.assertIn('route_calculation.xlsx',
+                      response['Content-Disposition'])
+
+    def test_sailings_respect_api_shared(self):
+        self.make_freight()
+        # Выходы не раньше даты поиска (2026-06-01), cut_off ≤ etd ≤ eta.
+        common = dict(line=self.line, pol=self.port, pod=self.port,
+                      cut_off=date(2026, 6, 5), eta=date(2026, 6, 20),
+                      space_available=1, containers_available=1)
+        VesselSchedule.objects.create(
+            vessel='Видимое судно', etd=date(2026, 6, 8),
+            api_shared=True, **common)
+        VesselSchedule.objects.create(
+            vessel='Скрытое судно', etd=date(2026, 6, 12),
+            api_shared=False, **common)
+        data = self.api('rates:api_calculator', **self.sea_params()).json()
+        vessels = [s['vessel'] for s in data['rows'][0]['sailings']]
+        self.assertEqual(vessels, ['Видимое судно'])
+
+    def test_requires_token(self):
+        response = self.api('rates:api_calculator', header_token='')
+        self.assertEqual(response.status_code, 401)

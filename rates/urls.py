@@ -2,11 +2,12 @@ from django.contrib.auth.views import LoginView, LogoutView
 from django.urls import path
 
 from . import models
-from .api import (api_auto_delivery, api_containers, api_dropoff,
-                  api_exchange_rates, api_freight_detail, api_line_detail,
-                  api_linecharges, api_localcosts, api_pickup, api_rates,
-                  api_rail_export, api_rail_import, api_schedules,
-                  api_station_detail, api_storage, api_terminal_detail)
+from .api import (api_auto_delivery, api_calculator, api_containers,
+                  api_dropoff, api_exchange_rates, api_freight_detail,
+                  api_line_detail, api_linecharges, api_localcosts,
+                  api_pickup, api_rates, api_rail_export, api_rail_import,
+                  api_schedules, api_station_detail, api_storage,
+                  api_terminal_detail)
 from .bulk import tariff_bulk
 from .excel_export import excel_export
 from .views import (
@@ -60,6 +61,7 @@ urlpatterns = [
     path('toggle/<kind>/<int:pk>/<flag>/', record_toggle, name='record_toggle'),
     path('api/rates/', api_rates, name='api_rates'),
     path('api/rates/<int:pk>/', api_freight_detail, name='api_freight_detail'),
+    path('api/calculator/', api_calculator, name='api_calculator'),
     path('api/schedules/', api_schedules, name='api_schedules'),
     path('api/rail/import/', api_rail_import, name='api_rail_import'),
     path('api/rail/export/', api_rail_export, name='api_rail_export'),
